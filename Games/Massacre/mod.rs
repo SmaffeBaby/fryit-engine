@@ -36,3 +36,29 @@ fn walk_imported_hall_from_nested_spawn_to_end_wall() {
     assert!((2.5..2.6).contains(&eye.y), "{eye:?}");
     assert!((eye.z - (-9.8 + 0.3)).abs() < 0.15, "{eye:?}");
 }
+
+#[test]
+fn basement_has_colored_materials_lights_and_a_walkable_pump_room() {
+    use crate::level::{CollisionMesh, Player, PointLight, StaticMesh};
+    use glam::Vec3;
+    let world = crate::importer::load(&scene_path(Path::new("Basement"))).unwrap();
+    assert!(world.query::<&CollisionMesh>().iter().next().is_some());
+    assert!(world.query::<&PointLight>().iter().next().is_some());
+    for (_, part) in world.query::<&StaticMesh>().iter() {
+        assert_ne!(part.color, [1.; 3], "Missing Basement material");
+    }
+    let mut player = Player::new(&world).unwrap();
+    for (direction, steps, x, z) in [
+        (Vec3::NEG_Z, 103, 0., -2.68),
+        (Vec3::X, 56, 3., -2.68),
+        (Vec3::NEG_Z, 81, 3., -7.),
+        (Vec3::NEG_X, 56, 0., -7.),
+        (Vec3::NEG_Z, 120, 0., -11.2),
+    ] {
+        for _ in 0..steps {
+            player.step(direction, 1. / 60.);
+        }
+        let eye = player.eye();
+        assert!(eye.abs_diff_eq(Vec3::new(x, 1.56, z), 0.15), "{eye:?}");
+    }
+}

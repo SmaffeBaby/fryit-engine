@@ -8,7 +8,20 @@ pub struct Block {
     pub color: [f32; 3],
 }
 
+pub struct PointLight {
+    pub position: Vec3,
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub range: Option<f32>,
+}
+
+pub struct CollisionMesh {
+    pub positions: Vec<Vec3>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
 pub struct StaticMesh {
+    pub emission: [f32; 3],
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub triangles: Vec<[u32; 3]>,
@@ -43,9 +56,22 @@ impl Player {
                     .build(),
             );
         }
-        for (_, mesh) in scene.query::<&StaticMesh>().iter() {
-            let points = mesh.positions.iter().map(|p| p.to_array().into()).collect();
-            colliders.insert(ColliderBuilder::trimesh(points, mesh.triangles.clone())?.build());
+        let mut add_mesh = |positions: &[Vec3],
+                            triangles: &[[u32; 3]]|
+         -> Result<(), Box<dyn std::error::Error>> {
+            let points = positions.iter().map(|p| p.to_array().into()).collect();
+            colliders.insert(ColliderBuilder::trimesh(points, triangles.to_vec())?.build());
+            Ok(())
+        };
+        let mut proxies = scene.query::<&CollisionMesh>();
+        if proxies.iter().next().is_some() {
+            for (_, mesh) in proxies.iter() {
+                add_mesh(&mesh.positions, &mesh.triangles)?;
+            }
+        } else {
+            for (_, mesh) in scene.query::<&StaticMesh>().iter() {
+                add_mesh(&mesh.positions, &mesh.triangles)?;
+            }
         }
         let (feet, yaw) = scene
             .query::<&Spawn>()

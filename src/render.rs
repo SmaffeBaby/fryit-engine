@@ -1,12 +1,12 @@
-use crate::level::{Block, Player, StaticMesh};
+use crate::level::{Block, Player, PointLight, StaticMesh};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
 use wgpu::{util::DeviceExt, *};
 use winit::window::Window;
 
-const WIDTH: u32 = 320;
-const HEIGHT: u32 = 240;
+const WIDTH: u32 = 640;
+const HEIGHT: u32 = 480;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -14,11 +14,17 @@ struct Vertex {
     position: [f32; 3],
     color: [f32; 3],
     normal: [f32; 3],
+    emission: [f32; 3],
 }
 
 fn mesh(world: &hecs::World) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     for (_, block) in world.query::<&Block>().iter() {
+        let emission = if block.color.iter().any(|&v| v > 1.) {
+            block.color
+        } else {
+            [0.; 3]
+        };
         for (axis, u, v) in [
             (Vec3::X, Vec3::Y, Vec3::Z),
             (Vec3::Y, Vec3::Z, Vec3::X),
@@ -30,6 +36,7 @@ fn mesh(world: &hecs::World) -> Vec<Vertex> {
                     vertices.push(Vertex {
                         position: position.to_array(),
                         color: block.color,
+                        emission,
                         normal: normal.to_array(),
                     });
                 }
@@ -46,6 +53,7 @@ fn mesh(world: &hecs::World) -> Vec<Vertex> {
                 vertices.push(Vertex {
                     position: part.positions[i].to_array(),
                     color: part.color,
+                    emission: part.emission,
                     normal: normal.to_array(),
                 });
             }
@@ -65,6 +73,16 @@ struct Camera {
     snap: f32,
     time: f32,
     demo: f32,
+    light_count: u32,
+    lights: [[[f32; 4]; 2]; 16],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Tape {
+    time: f32,
+    vhs: f32,
+    grain: f32,
     padding: f32,
 }
 
@@ -73,6 +91,8 @@ pub struct Settings {
     pub editor: bool,
     fog: f32,
     snap: f32,
+    vhs: f32,
+    grain: f32,
 }
 
 impl Default for Settings {
@@ -80,8 +100,10 @@ impl Default for Settings {
         Self {
             flashlight: true,
             editor: false,
-            fog: 0.095,
-            snap: 1.,
+            fog: 0.04,
+            snap: 0.,
+            vhs: 0.68,
+            grain: 0.48,
         }
     }
 }
@@ -95,8 +117,13 @@ pub struct Renderer {
     vertices: Buffer,
     count: u32,
     demo: bool,
+    lights: Vec<[[f32; 4]; 2]>,
     camera: Buffer,
     bindings: BindGroup,
+    tape: Buffer,
+    tape_pipeline: RenderPipeline,
+    tape_bindings: BindGroup,
+    processed: TextureView,
     color: TextureView,
     depth: TextureView,
     ui: egui_wgpu::Renderer,
@@ -166,7 +193,7 @@ impl Renderer {
                 buffers: &[VertexBufferLayout {
                     array_stride: size_of::<Vertex>() as u64,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3],
+                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x3],
                 }],
             },
             fragment: Some(FragmentState {
@@ -207,8 +234,60 @@ impl Renderer {
                 resource: camera.as_entire_binding(),
             }],
         });
+        let processed = target(format, TextureUsages::TEXTURE_BINDING);
+        let tape_shader = device.create_shader_module(include_wgsl!("tape.wgsl"));
+        let tape_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("VHS"),
+            layout: None,
+            vertex: VertexState {
+                module: &tape_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(FragmentState {
+                module: &tape_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            primitive: Default::default(),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+            depth_stencil: None,
+        });
+        let tape = device.create_buffer(&BufferDescriptor {
+            label: Some("Tape controls"),
+            size: size_of::<Tape>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        let tape_bindings = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Tape input"),
+            layout: &tape_pipeline.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&color),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&sampler),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tape.as_entire_binding(),
+                },
+            ],
+        });
         let mut ui = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
-        let image = ui.register_native_texture(&device, &color, FilterMode::Nearest);
+        let image = ui.register_native_texture(&device, &processed, FilterMode::Linear);
         let input = egui_winit::State::new(
             egui::Context::default(),
             egui::ViewportId::ROOT,
@@ -217,6 +296,16 @@ impl Renderer {
             None,
             None,
         );
+        let lights = world
+            .query::<&PointLight>()
+            .iter()
+            .take(16)
+            .map(|(_, light)| {
+                let position = light.position.extend(light.range.unwrap_or(0.));
+                let radiance = Vec3::from(light.color) * light.intensity;
+                [position.to_array(), radiance.extend(0.).to_array()]
+            })
+            .collect();
         Ok(Self {
             surface,
             config,
@@ -227,7 +316,12 @@ impl Renderer {
             count: data.len() as u32,
             demo: world.query::<&Block>().iter().next().is_some(),
             camera,
+            lights,
             bindings,
+            tape,
+            tape_pipeline,
+            tape_bindings,
+            processed,
             color,
             depth,
             ui,
@@ -269,6 +363,8 @@ impl Renderer {
                     ui.checkbox(&mut settings.flashlight,"Flashlight");
                     ui.add(egui::Slider::new(&mut settings.fog,0.0..=0.3).text("Fog"));
                     ui.add(egui::Slider::new(&mut settings.snap,0.0..=1.0).text("Vertex snap"));
+                    ui.add(egui::Slider::new(&mut settings.vhs,0.0..=1.0).text("VHS"));
+                    ui.add(egui::Slider::new(&mut settings.grain,0.0..=1.0).text("Film grain"));
                     ui.label("F1   Return to game");
                 });
             } else if !captured {
@@ -282,7 +378,7 @@ impl Renderer {
         let eye = player.eye();
         let forward = player.forward() * player.pitch.cos() + Vec3::Y * player.pitch.sin();
         let proj = Mat4::perspective_rh(1.25, WIDTH as f32 / HEIGHT as f32, 0.05, 60.);
-        let camera = Camera {
+        let mut camera = Camera {
             view_proj: (proj * Mat4::look_to_rh(eye, forward, Vec3::Y)).to_cols_array_2d(),
             eye: eye.to_array(),
             fog: settings.fog,
@@ -291,8 +387,10 @@ impl Renderer {
             snap: settings.snap,
             time,
             demo: self.demo as u8 as f32,
-            padding: 0.,
+            light_count: self.lights.len() as u32,
+            lights: [[[0.; 4]; 2]; 16],
         };
+        camera.lights[..self.lights.len()].copy_from_slice(&self.lights);
         self.queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));
         {
@@ -312,6 +410,24 @@ impl Renderer {
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..self.count, 0..1);
+        }
+        let controls = Tape {
+            time,
+            vhs: settings.vhs,
+            grain: settings.grain,
+            padding: 0.,
+        };
+        self.queue
+            .write_buffer(&self.tape, 0, bytemuck::bytes_of(&controls));
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Tape playback"),
+                color_attachments: &[Some(attachment(&self.processed))],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.tape_pipeline);
+            pass.set_bind_group(0, &self.tape_bindings, &[]);
+            pass.draw(0..3, 0..1);
         }
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.config.width, self.config.height],

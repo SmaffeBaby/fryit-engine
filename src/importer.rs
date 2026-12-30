@@ -1,4 +1,4 @@
-use crate::level::{Spawn, StaticMesh};
+use crate::level::{CollisionMesh, PointLight, Spawn, StaticMesh};
 use glam::{Mat3, Mat4, Vec3};
 use gltf::{buffer::Data, mesh::Mode, Node, Primitive};
 use hecs::World;
@@ -16,7 +16,7 @@ pub fn load(path: &Path) -> Result<World, Box<dyn Error>> {
     for node in scene.nodes() {
         visit(node, Mat4::IDENTITY, &buffers, &mut world, &mut spawn)?;
     }
-    if world.is_empty() {
+    if world.query::<&StaticMesh>().iter().next().is_none() {
         return Err("No triangles found. Export mesh objects from Blender.".into());
     }
     world.spawn((spawn.unwrap_or_default(),));
@@ -42,6 +42,16 @@ fn visit(
             yaw: forward.x.atan2(-forward.z),
         });
     }
+    if let Some(light) = node.light() {
+        if matches!(light.kind(), gltf::khr_lights_punctual::Kind::Point) {
+            world.spawn((PointLight {
+                position: transform.transform_point3(Vec3::ZERO),
+                color: light.color(),
+                intensity: light.intensity(),
+                range: light.range(),
+            },));
+        }
+    }
     if let Some(mesh) = node.mesh() {
         for primitive in mesh.primitives() {
             if primitive.mode() != Mode::Triangles {
@@ -50,7 +60,17 @@ fn visit(
             if let Some(part) = read_mesh(primitive, transform, buffers)
                 .map_err(|e| format!("{}: {e}", node.name().unwrap_or("Mesh")))?
             {
-                world.spawn((part,));
+                if node
+                    .name()
+                    .is_some_and(|name| name.starts_with("Collision_"))
+                {
+                    world.spawn((CollisionMesh {
+                        positions: part.positions,
+                        triangles: part.triangles,
+                    },));
+                } else {
+                    world.spawn((part,));
+                }
             }
         }
     }
@@ -114,7 +134,12 @@ fn read_mesh(
         .base_color_factor();
     // The retro shader writes display values directly to an unorm target.
     let color = [r, g, b].map(|channel| channel.powf(1. / 2.2));
+    let emission = primitive
+        .material()
+        .emissive_factor()
+        .map(|v| v.powf(1. / 2.2));
     Ok(Some(StaticMesh {
+        emission,
         positions,
         normals,
         triangles,
