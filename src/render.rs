@@ -1,4 +1,7 @@
-use crate::level::{Block, Player, StaticMesh};
+use crate::{
+    items::{Item, Pickup},
+    level::{Block, Player, StaticMesh},
+};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
@@ -22,9 +25,15 @@ fn draw_stamina(ctx: &egui::Context, scene: egui::Rect, player: &Player) {
     let pixel = (scene.width() / WIDTH as f32).clamp(1., 3.);
     let origin = scene.left_bottom() + vec2(8., -10.) * pixel;
     let (ink, track) = if player.exhausted() {
-        (Color32::from_rgb(186, 98, 68), Color32::from_rgba_unmultiplied(100, 46, 32, 180))
+        (
+            Color32::from_rgb(186, 98, 68),
+            Color32::from_rgba_unmultiplied(100, 46, 32, 180),
+        )
     } else {
-        (Color32::from_rgb(139, 158, 143), Color32::from_black_alpha(120))
+        (
+            Color32::from_rgb(139, 158, 143),
+            Color32::from_black_alpha(120),
+        )
     };
     const SEGMENTS: usize = 12;
     for i in 0..SEGMENTS {
@@ -48,25 +57,29 @@ struct Vertex {
     normal: [f32; 3],
 }
 
+fn add_block(vertices: &mut Vec<Vertex>, block: &Block) {
+    for (axis, u, v) in [
+        (Vec3::X, Vec3::Y, Vec3::Z),
+        (Vec3::Y, Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::X, Vec3::Y),
+    ] {
+        for normal in [axis, -axis] {
+            for corner in [-u - v, u - v, u + v, -u - v, u + v, -u + v] {
+                let position = block.center + block.half * (normal + corner);
+                vertices.push(Vertex {
+                    position: position.to_array(),
+                    color: block.color,
+                    normal: normal.to_array(),
+                });
+            }
+        }
+    }
+}
+
 fn mesh(world: &hecs::World) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     for (_, block) in world.query::<&Block>().iter() {
-        for (axis, u, v) in [
-            (Vec3::X, Vec3::Y, Vec3::Z),
-            (Vec3::Y, Vec3::Z, Vec3::X),
-            (Vec3::Z, Vec3::X, Vec3::Y),
-        ] {
-            for normal in [axis, -axis] {
-                for corner in [-u - v, u - v, u + v, -u - v, u + v, -u + v] {
-                    let position = block.center + block.half * (normal + corner);
-                    vertices.push(Vertex {
-                        position: position.to_array(),
-                        color: block.color,
-                        normal: normal.to_array(),
-                    });
-                }
-            }
-        }
+        add_block(&mut vertices, block);
     }
     for (_, part) in world.query::<&StaticMesh>().iter() {
         for &face in &part.triangles {
@@ -80,6 +93,65 @@ fn mesh(world: &hecs::World) -> Vec<Vertex> {
                     color: part.color,
                     normal: normal.to_array(),
                 });
+            }
+        }
+    }
+    vertices
+}
+
+fn pickup_mesh(pickups: &[Pickup]) -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    for pickup in pickups {
+        let mut part = |offset, half, color| {
+            add_block(
+                &mut vertices,
+                &Block {
+                    center: pickup.position + offset,
+                    half,
+                    color,
+                },
+            );
+        };
+        match pickup.item {
+            Item::EnergyDrink => {
+                for (height, half_height, width, color) in [
+                    (0.12, 0.12, 0.064, [0.85, 0.24, 0.055]),
+                    (0.13, 0.032, 0.066, [1.2, 1.1, 0.65]),
+                    (0.245, 0.009, 0.062, [0.65, 0.65, 0.6]),
+                ] {
+                    part(
+                        Vec3::Y * height,
+                        Vec3::new(width, half_height, width),
+                        color,
+                    );
+                }
+            }
+            Item::Flashlight { on } => {
+                part(
+                    Vec3::new(-0.035, 0.06, 0.),
+                    Vec3::new(0.10, 0.038, 0.038),
+                    [0.24, 0.32, 0.27],
+                );
+                part(
+                    Vec3::new(0.03, 0.1, 0.),
+                    Vec3::new(0.025, 0.008, 0.02),
+                    [0.9, 0.28, 0.07],
+                );
+                part(
+                    Vec3::new(0.095, 0.06, 0.),
+                    Vec3::new(0.038, 0.06, 0.06),
+                    [0.4, 0.46, 0.4],
+                );
+                let lens = if on {
+                    [2., 1.65, 1.1]
+                } else {
+                    [0.6, 0.65, 0.6]
+                };
+                part(
+                    Vec3::new(0.137, 0.06, 0.),
+                    Vec3::new(0.004, 0.05, 0.05),
+                    lens,
+                );
             }
         }
     }
@@ -101,7 +173,6 @@ struct Camera {
 }
 
 pub struct Settings {
-    pub flashlight: bool,
     pub editor: bool,
     fog: f32,
     snap: f32,
@@ -110,7 +181,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            flashlight: true,
             editor: false,
             fog: 0.095,
             snap: 1.,
@@ -126,6 +196,8 @@ pub struct Renderer {
     pipeline: RenderPipeline,
     vertices: Buffer,
     count: u32,
+    pickups: Vec<Pickup>,
+    pickup_buffer: Option<(Buffer, u32)>,
     demo: bool,
     camera: Buffer,
     bindings: BindGroup,
@@ -257,6 +329,8 @@ impl Renderer {
             pipeline,
             vertices,
             count: data.len() as u32,
+            pickups: Vec::new(),
+            pickup_buffer: None,
             demo: world.query::<&Block>().iter().next().is_some(),
             camera,
             bindings,
@@ -279,7 +353,8 @@ impl Renderer {
     pub fn draw(
         &mut self,
         window: &Window,
-        player: &Player,
+        player: &mut Player,
+        hud: &mut crate::hud::Hud,
         settings: &mut Settings,
         time: f32,
         captured: bool,
@@ -288,31 +363,60 @@ impl Renderer {
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let ctx = self.input.egui_ctx().clone();
-        let output = ctx.run(self.input.take_egui_input(window),|ctx| {
+        let output = ctx.run(self.input.take_egui_input(window), |ctx| {
             let screen = ctx.screen_rect();
-            let size = egui::vec2(WIDTH as f32,HEIGHT as f32);
-            let scale = (screen.size()/size).min_elem();
+            let size = egui::vec2(WIDTH as f32, HEIGHT as f32);
+            let scale = (screen.size() / size).min_elem();
             let scene = egui::Rect::from_center_size(screen.center(), size * scale);
-            ctx.layer_painter(egui::LayerId::background()).image(self.image, scene,
-                egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
+            ctx.layer_painter(egui::LayerId::background()).image(
+                self.image,
+                scene,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                egui::Color32::WHITE,
+            );
             if settings.editor {
-                egui::Window::new("Fryit / Scene").resizable(false).show(ctx,|ui|{
-                    ui.label(format!("Camera  {:.2?}",player.eye().to_array()));
-                    ui.checkbox(&mut settings.flashlight,"Flashlight");
-                    ui.add(egui::Slider::new(&mut settings.fog,0.0..=0.3).text("Fog"));
-                    ui.add(egui::Slider::new(&mut settings.snap,0.0..=1.0).text("Vertex snap"));
-                    ui.label("F1   Return to game");
-                });
+                egui::Window::new("Fryit / Scene")
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        ui.label(format!("Camera  {:.2?}", player.eye().to_array()));
+                        if let Some(id) = player.inventory.flashlight() {
+                            let mut on = player.inventory.light_on();
+                            if ui.checkbox(&mut on, "Flashlight").changed() {
+                                let _ = player.use_item(id);
+                            }
+                        }
+                        ui.add(egui::Slider::new(&mut settings.fog, 0.0..=0.3).text("Fog"));
+                        ui.add(
+                            egui::Slider::new(&mut settings.snap, 0.0..=1.0).text("Vertex snap"),
+                        );
+                        ui.label("F1   Return to game");
+                    });
+            } else if hud.paused() {
+                hud.pause_menu(ctx);
+            } else if hud.is_open() {
+                hud.backpack(ctx, player);
             } else if !captured {
-                egui::Area::new("controls".into()).anchor(egui::Align2::CENTER_BOTTOM,[0.,-16.]).show(ctx,|ui|{
-                    egui::Frame::popup(ui.style()).show(ui,|ui|{ui.label("Click to look    WASD   Move    Shift   Sprint    F   Light    F1   Editor    Esc   Cursor");});
-                });
+                hud.controls(ctx);
             } else {
                 draw_stamina(ctx, scene, player);
+                hud.gameplay(ctx, scene, player);
             }
         });
         self.input
             .handle_platform_output(window, output.platform_output);
+        // Only the small item buffer changes when dropping or collecting something.
+        if self.pickups != player.pickups {
+            self.pickups.clone_from(&player.pickups);
+            let data = pickup_mesh(&self.pickups);
+            self.pickup_buffer = (!data.is_empty()).then(|| {
+                let buffer = self.device.create_buffer_init(&util::BufferInitDescriptor {
+                    label: Some("Pickups"),
+                    contents: bytemuck::cast_slice(&data),
+                    usage: BufferUsages::VERTEX,
+                });
+                (buffer, data.len() as u32)
+            });
+        }
         let eye = player.eye();
         let forward = player.forward() * player.pitch.cos() + Vec3::Y * player.pitch.sin();
         let proj = Mat4::perspective_rh(1.25, WIDTH as f32 / HEIGHT as f32, 0.05, 60.);
@@ -321,7 +425,7 @@ impl Renderer {
             eye: eye.to_array(),
             fog: settings.fog,
             forward: forward.to_array(),
-            lamp: settings.flashlight as u8 as f32,
+            lamp: player.inventory.light_on() as u8 as f32,
             snap: settings.snap,
             time,
             demo: self.demo as u8 as f32,
@@ -346,6 +450,10 @@ impl Renderer {
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..self.count, 0..1);
+            if let Some((buffer, count)) = &self.pickup_buffer {
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..*count, 0..1);
+            }
         }
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.config.width, self.config.height],

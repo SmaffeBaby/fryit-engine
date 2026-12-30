@@ -49,5 +49,8 @@ pub fn corridor() -> World {
             block([x + offset, 0.55, z], [0.08, 1.12, 1.12], iron);
         }
     }
+    for (x, z) in [(1.35, -1.), (-1.32, -8.)] {
+        scene.spawn((crate::items::Pickup::drink(Vec3::new(x, 1.1, z)),));
+    }
     scene
 }

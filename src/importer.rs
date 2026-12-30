@@ -16,7 +16,7 @@ pub fn load(path: &Path) -> Result<World, Box<dyn Error>> {
     for node in scene.nodes() {
         visit(node, Mat4::IDENTITY, &buffers, &mut world, &mut spawn)?;
     }
-    if world.is_empty() {
+    if world.query::<&StaticMesh>().iter().next().is_none() {
         return Err("No triangles found. Export mesh objects from Blender.".into());
     }
     world.spawn((spawn.unwrap_or_default(),));
@@ -31,6 +31,11 @@ fn visit(
     spawn: &mut Option<Spawn>,
 ) -> Result<(), Box<dyn Error>> {
     let transform = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+    if node.name() == Some("EnergyDrink") {
+        world.spawn((crate::items::Pickup::drink(
+            transform.transform_point3(Vec3::ZERO),
+        ),));
+    }
     if node.name() == Some("PlayerSpawn") {
         if spawn.is_some() {
             return Err("Multiple PlayerSpawn nodes".into());
