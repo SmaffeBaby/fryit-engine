@@ -174,6 +174,7 @@ mod tests {
                 name: name.into(),
                 scene: name.into(),
                 floor: 0,
+                map_position: None,
                 spawn: [x, y, near - 1.86],
                 yaw: 0.,
                 doors: [

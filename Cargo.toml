@@ -8,6 +8,10 @@ name = "fryit-engine"
 version = "0.1.0"
 edition = "2021"
 
+[[bin]]
+name = "fryit-engine"
+path = "Games/Massacre/src/main.rs"
+
 [features]
 studio = ["dep:axum", "dep:serde", "dep:tao", "dep:wry", "tokio/rt-multi-thread"]
 

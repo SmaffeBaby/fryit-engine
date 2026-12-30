@@ -66,9 +66,11 @@ function layout(geometry, floor) {
   const bounds=geometry.boundingBox
   const size=bounds.getSize(new T.Vector3())
   const center=bounds.getCenter(new T.Vector3())
-  center.y=floor+.7
   const span=Math.max(size.x,size.z)
   const height=Math.min(2.5,Math.max(1.1,size.y*.69))
+  // Moving the spawn onto a platform must not uncover the ceiling.
+  floor=Math.min(floor,bounds.max.y-height-.35)
+  center.y=floor+.7
   return {center,span,size,cut:floor+height}
 }
 
@@ -112,6 +114,31 @@ export async function thumbnail(name, floor) {
   return url
 }
 
+// A room plan and its markers use the same local X/Z frame, with north along -Z.
+const plans = new Map()
+export async function plan(room) {
+  const key=room.scene+":"+room.spawn[1]
+  if(plans.has(key))return plans.get(key)
+  const geometry=await loadMesh(room.scene)
+  const {center,size,span,cut}=layout(geometry,room.spawn[1])
+  const world=new T.Scene()
+  const mesh=new T.Mesh(geometry,material(cut))
+  world.add(mesh)
+  const sun=lighting(world,center,span)
+  const camera=new T.OrthographicCamera(-size.x/2,size.x/2,size.z/2,-size.z/2,.01,span+50)
+  camera.up.set(0,0,-1)
+  camera.position.copy(center).y+=span+10
+  camera.lookAt(center)
+  const ratio=720/span
+  thumbs.setSize(Math.ceil(size.x*ratio),Math.ceil(size.z*ratio),false)
+  thumbs.render(world,camera)
+  const data={image:thumbs.domElement.toDataURL(),width:size.x,depth:size.z,x:center.x,z:center.z}
+  mesh.material.dispose()
+  sun.dispose()
+  plans.set(key,data)
+  return data
+}
+
 export function viewport(host,projectMarkers) {
   const renderer=createRenderer()
   const canvas=renderer.domElement
@@ -142,7 +169,9 @@ export function viewport(host,projectMarkers) {
     renderer.render(scene,camera)
     projectMarkers(screen,Math.round(camera.zoom*100))
   }
+  let topView=false
   function frame(top=false) {
+    topView=top
     if(!environment||!w||!h) return
     const {center,span,size}=geometryInfo
     const dir=top?new T.Vector3(1,10000,0):new T.Vector3(1,1.13,.54)
@@ -158,7 +187,7 @@ export function viewport(host,projectMarkers) {
     h=host.clientHeight
     if(!w||!h)return
     renderer.setSize(w,h,false)
-    frame()
+    frame(topView)
   }).observe(host)
   controls.addEventListener("change",draw)
   function populate() {
@@ -208,6 +237,9 @@ export function viewport(host,projectMarkers) {
   }
   return {show,draw,populate,frame,hit,
     enable:enabled=>{controls.enabled=enabled},
+    tool(mode){
+      controls.mouseButtons.LEFT=mode==="move"?T.MOUSE.PAN:T.MOUSE.ROTATE
+    },
     zoom(factor){
       camera.zoom=T.MathUtils.clamp(camera.zoom*factor,controls.minZoom,controls.maxZoom)
       camera.updateProjectionMatrix()

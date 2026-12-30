@@ -1,4 +1,4 @@
-#[path = "../Engine/mod.rs"]
+#[path = "../../../Engine/mod.rs"]
 mod engine;
 use engine::{Action, Project};
 mod door;
@@ -8,7 +8,7 @@ mod importer;
 mod inventory;
 mod items;
 mod level;
-#[path = "../Games/Massacre/mod.rs"]
+#[path = "../mod.rs"]
 mod massacre;
 mod render;
 

@@ -58,6 +58,9 @@ pub struct Player {
     crouched: bool,
     standing_fraction: f32,
     lean: f32,
+    pub stride: f32,
+    pub gait: f32,
+    pub travel: Vec3,
     controller: KinematicCharacterController,
     bodies: RigidBodySet,
     colliders: ColliderSet,
@@ -113,6 +116,9 @@ impl Player {
             crouched: false,
             standing_fraction: 1.,
             lean: 0.,
+            stride: 0.,
+            gait: 0.,
+            travel: Vec3::ZERO,
             controller: KinematicCharacterController::default(),
             bodies: RigidBodySet::new(),
             colliders,
@@ -141,6 +147,15 @@ impl Player {
     fn center(&self) -> Vec3 {
         let p = self.position.translation.vector;
         Vec3::new(p.x, p.y, p.z)
+    }
+
+    pub fn crouch_amount(&self) -> f32 {
+        (STANDING_HEIGHT - Self::stance_height(self.standing_fraction))
+            / (STANDING_HEIGHT - CROUCH_HEIGHT)
+    }
+
+    pub fn feet(&self) -> Vec3 {
+        self.center() - Vec3::Y * (Self::stance_height(self.standing_fraction) * 0.5 + 0.01)
     }
 
     pub fn eye(&self) -> Vec3 {
@@ -398,6 +413,23 @@ impl Player {
         );
         self.position.translation.vector += movement.translation;
         let moved = movement.translation.x.hypot(movement.translation.z);
+        // Rapier can correct the capsule by micrometres against a wall.
+        // Normalizing that correction would keep the legs walking in place.
+        let walking = moved > 0.02 * dt;
+        let (pace, direction) = if walking {
+            let pace = (moved / (WALK_SPEED * dt).max(f32::EPSILON)).min(1.35);
+            let direction = Vec3::new(movement.translation.x, 0., movement.translation.z) / moved;
+            (pace, direction)
+        } else {
+            (0., Vec3::ZERO)
+        };
+        self.gait += (pace - self.gait) * (12. * dt).min(1.);
+        self.travel = self.travel.lerp(direction, 1. - (-16. * dt).exp());
+        if walking {
+            let cycle = 1.52 - 0.64 * self.crouch_amount();
+            self.stride =
+                (self.stride + moved * std::f32::consts::TAU / cycle) % std::f32::consts::TAU;
+        }
         if sprinting && moved > 0.01 * dt {
             self.stamina -= dt / SPRINT_SECONDS;
             // Round away residual charge smaller than half a physics step.
@@ -635,5 +667,7 @@ fn player_stops_at_crate_and_stays_on_floor() {
     for _ in 0..60 {
         player.step(Vec3::NEG_Z, true, 1. / 60.);
     }
+    assert!(player.gait < 0.001);
+    assert!(player.travel.length() < 0.001);
     assert_eq!(player.stamina(), 1.);
 }

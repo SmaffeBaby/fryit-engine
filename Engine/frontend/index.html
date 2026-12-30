@@ -20,6 +20,7 @@
   </div>
   <nav class="flex h-full gap-6">
     <button data-tab="rooms"><i data-lucide="layers"></i>Локации</button>
+    <button data-tab="map"><i data-lucide="map"></i>Карта</button>
     <button data-tab="objects"><i data-lucide="box"></i>Объекты</button>
     <button data-tab="story"><i data-lucide="git-fork"></i>Сюжет</button>
   </nav>
@@ -36,8 +37,9 @@
       <div id="pins"></div>
       <div id="tools" class="absolute left-5 top-5 flex items-center gap-1 panel">
         <button data-tool="select" title="Выбрать" aria-label="Выбрать"><i data-lucide="mouse-pointer-2"></i></button>
-        <button data-tool="move" title="Перемещать предметы" aria-label="Перемещать"><i data-lucide="move"></i></button>
+        <button data-tool="move" title="Перемещать предметы и панорамировать" aria-label="Перемещать"><i data-lucide="move"></i></button>
         <button data-tool="orbit" title="Вращать камеру" aria-label="Вращать"><i data-lucide="rotate-3d"></i></button>
+        <button data-action="spawn" title="Поставить точку появления" aria-label="Поставить точку появления"><i data-lucide="flag"></i>Спавн</button>
         <span class="divider"></span>
         <button data-action="pick" title="Добавить предмет"><i data-lucide="plus"></i>Добавить</button>
       </div>
@@ -53,6 +55,7 @@
       </div>
       <div id="picker" hidden class="panel absolute left-5 top-18 z-20"></div>
     </div>
+    <div id="map" hidden></div>
     <section id="objects" class="bg-white border-t"></section>
   </section>
   <aside id="inspector" class="bg-white border-l"></aside>

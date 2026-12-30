@@ -131,6 +131,15 @@ impl Hud {
         }
     }
 
+    pub fn held(&self, player: &Player) -> Option<Item> {
+        let bag = &player.inventory;
+        let id = match self.selected_slot {
+            Some(slot) => bag.slot(slot)?,
+            None => bag.flashlight()?,
+        };
+        Some(bag.entry(id).0)
+    }
+
     fn selected_item(&mut self, player: &Player) -> Option<usize> {
         let Some(id) = self
             .selected_slot

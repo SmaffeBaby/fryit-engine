@@ -5,6 +5,8 @@ import {
 } from "./ui.js"
 import {drawStory,editStory} from "./story.js"
 
+import {arrange,worldMap} from "./map.js"
+
 let project, index, selected=null, tab="rooms", tool="select"
 let drag=null, placing=null, changes=0, saved=0, saving=false
 const room=()=>project.rooms[index]
@@ -13,6 +15,12 @@ const pins=$("#pins")
 const tray=$("#objects")
 const inspector=$("#inspector")
 const scene=viewport($("#scene"),projectPins)
+const map=worldMap($("#map"),(i,open=false)=>{
+  index=i
+  roomsPanel(project,index,tab)
+  properties()
+  if(open)switchTab("rooms")
+},dirty)
 const types={drink:"EnergyDrink",lamp:{Flashlight:{on:false}}}
 
 async function request(options) {
@@ -81,11 +89,16 @@ function markers(){
     node.className="landmark "+css
     node.innerHTML=icon(iconName)+escapeText(label)
     node.point=point
+    node.title="Перетащите на нужную поверхность"
     pins.append(node)
   }
   landmark(r.spawn,"flag","Спавн","spawn")
+  pins.lastElementChild.dataset.marker="spawn"
   for(const door of r.doors){
-    if(door.target!==null)landmark(door.feet,"door-open",project.rooms[door.target].name)
+    if(door.target!==null){
+      landmark(door.feet,"door-open",project.rooms[door.target].name)
+      pins.lastElementChild.dataset.marker="door"
+    }
   }
   hydrate(pins)
   scene.draw()
@@ -93,11 +106,14 @@ function markers(){
 
 function setTool(next) {
   tool=next
+  scene.tool(next)
+  pins.classList.toggle("placing-spawn",Boolean(placing?.spawn))
+  $("[data-action=spawn]").classList.toggle("active",Boolean(placing?.spawn))
   document.querySelectorAll("[data-tool]").forEach(b=>b.classList.toggle("active",b.dataset.tool===tool))
   pins.style.visibility=next==="orbit"?"hidden":"visible"
   $("#scene canvas").style.cursor=placing?"crosshair":next==="move"?"move":"grab"
   $("#caption").innerHTML=placing?
-    icon("crosshair")+"Укажите место · Esc для отмены":
+    icon("crosshair")+(placing.spawn?"Спавн · выберите пол":"Укажите место")+" · Esc для отмены":
     `<strong>${escapeText(room().name)}</strong><span>·</span>Этаж ${room().floor}`
   hydrate($("#caption"))
 }
@@ -119,7 +135,7 @@ function drawObjects() {
 
 function properties(){
   const obj=inventory()[selected]
-  inspector.innerHTML=obj?objectPanel(index,obj,selected):roomPanel(project,index)
+  inspector.innerHTML=obj?objectPanel(index,obj,selected):roomPanel(project,index,tab)
   hydrate(inspector)
 }
 
@@ -135,6 +151,10 @@ function refresh() {
   roomsPanel(project,index,tab)
   drawObjects()
   properties()
+  if(tab==="map"){
+    map.show(project,index).catch(e=>notify(e.message))
+    return
+  }
   markers()
   setTool(tool)
   scene.populate()
@@ -153,23 +173,39 @@ async function openRoom(i) {
   selected=null
   cancelPlacement()
   pins.replaceChildren()
-  await scene.show(next)
+  if(tab!=="map")await scene.show(next)
   refresh()
 }
 
-function switchTab(next) {
+async function switchTab(next) {
+  const prior=tab
+  finishDrag(true)
+  map.cancel()
   tab=next
   cancelPlacement()
   for(const btn of document.querySelectorAll("[data-tab]")) btn.classList.toggle("active",btn.dataset.tab===tab)
   $("#workspace").hidden=tab==="story"
   $("#story").hidden=tab!=="story"
-  if(tab==="story")drawStory($("#story"),project)
-  else selectObject(tab==="objects"&&inventory().length?0:null)
+  $("#map").hidden=tab!=="map"
+  $("#viewport").hidden=tab==="map"
+  tray.hidden=tab==="map"
+  if(tab==="story")return drawStory($("#story"),project)
+  if(tab==="map"){
+    selected=null
+    roomsPanel(project,index,tab)
+    properties()
+    return map.show(project,index,true)
+  }
+  if(prior==="map" || prior==="story")await openRoom(index)
+  selectObject(tab==="objects"&&inventory().length?0:null)
 }
 
 function place(point){
   if (!point) return notify("Выберите пол или поверхность в комнате")
-  if (placing.move!==undefined) {
+  if(placing.spawn){
+    room().spawn=point
+    selected=null
+  }else if (placing.move!==undefined) {
     selected=placing.move
     inventory()[selected].position=point
   }else{
@@ -196,7 +232,18 @@ function deleteObject(i){
 
 function pointerDown(e){
   if (e.button!==0||e.target.closest("button"))return
+  const handle=e.target.closest("[data-marker]")
+  if(handle&&!placing){
+    e.preventDefault()
+    selectObject(null)
+    if(tool==="move"&&handle.dataset.marker==="spawn"){beginPlacement({spawn:true});return}
+    drag={pin:handle,x:e.clientX,y:e.clientY,origin:[...handle.point],moved:false,valid:false}
+    scene.enable(false)
+    handle.setPointerCapture(e.pointerId)
+    return
+  }
   const pin=e.target.closest(".pin,.item")
+  if(placing?.spawn&&pin)return notify("Выберите свободную поверхность для спавна")
   if(placing&&(pin||e.target.matches("canvas"))){
     e.preventDefault()
     e.stopPropagation()
@@ -211,7 +258,7 @@ function pointerDown(e){
     const i=Number(pin.dataset.index)
     selectObject(i)
     if(tool==="move"){beginPlacement({move:i});return}
-    drag={i,x:e.clientX,y:e.clientY,origin:[...inventory()[i].position],moved:false,valid:false}
+    drag={pin:pins.children[i],x:e.clientX,y:e.clientY,origin:[...inventory()[i].position],moved:false,valid:false}
     scene.enable(false)
     pin.setPointerCapture(e.pointerId)
   }else if(e.target.matches("canvas")){
@@ -222,12 +269,12 @@ function pointerDown(e){
 
 function finishDrag(cancel){
   if(!drag)return
-  const {i,origin,moved,valid}=drag
+  const {pin,origin,moved,valid}=drag
   drag=null
   scene.enable(true)
   document.body.classList.remove("dragging")
   if(moved){
-    if(!valid||cancel)inventory()[i].position=origin
+    if(!valid||cancel)pin.point.splice(0,3,...origin)
     else dirty()
     refresh()
   }
@@ -241,8 +288,7 @@ document.addEventListener("pointermove",e=>{
   const point=scene.hit(e)
   drag.valid=Boolean(point)
   if(point){
-    inventory()[drag.i].position=point
-    pins.children[drag.i].point=point
+    drag.pin.point.splice(0,3,...point)
     scene.populate()
     properties()
   }
@@ -287,11 +333,19 @@ $("#save-close").onclick=async()=>{
 async function command(action,i,j){
   switch(action){
     case "room":return openRoom(i)
+    case "editRoom":return switchTab("rooms")
+    case "spawn":
+      if(tab==="map")await switchTab("rooms")
+      selectObject(null)
+      beginPlacement({spawn:true})
+      return
     case "copyRoom":{
       const r=structuredClone(room())
       let n=1
       do {r.name=room().name+" ("+(n++)+")"}while(project.rooms.some(o=>o.name===r.name))
+      r.map_position=null
       project.rooms.push(r)
+      arrange(project.rooms)
       dirty()
       return openRoom(project.rooms.length-1)
     }
@@ -325,7 +379,7 @@ document.addEventListener("click",event=>{
   const button=event.target.closest("button")
   if(!button||!project)return
   const {tab,tool,action,index,branch}=button.dataset
-  if(tab)return switchTab(tab)
+  if(tab)return switchTab(tab).catch(e=>notify(e.message))
   if(tool){
     cancelPlacement()
     if(tool==="move" && selected!==null) beginPlacement({move:selected})
@@ -368,7 +422,11 @@ document.addEventListener("change",async event=>{
       menu.options[i].textContent=(i+1)+" · "+input.value.slice(0,40)
     }
   }else if(tab==="story")drawStory($("#story"),project)
-  else{
+  else if(tab==="map"){
+    roomsPanel(project,index,tab)
+    if(!key)properties()
+    await map.show(project,index)
+  }else{
     if(key?.endsWith(".scene")||key?.endsWith(".spawn.1"))await scene.show(room())
     if(key){
       roomsPanel(project,index,tab)
@@ -404,6 +462,7 @@ document.addEventListener("keydown",event=>{
 async function start(){
   hydrate()
   project=await request()
+  arrange(project.rooms)
   $("#picker").innerHTML=Object.entries(types).map(([key,item])=>
     `<button data-index="${key}" data-action="add">${preview(key)}${itemName(item)}</button>`).join("")
   hydrate($("#picker"))

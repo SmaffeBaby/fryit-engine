@@ -48,6 +48,13 @@ impl Project {
                     .execute(&mut *tx)
                     .await?;
             }
+            // Existing projects predate the floor plan. Null coordinates use the initial layout.
+            if exists && !sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='locations'::regclass AND attname='map_x' AND NOT attisdropped)"
+            ).fetch_one(&mut *tx).await? {
+                sqlx::query("ALTER TABLE locations ADD COLUMN map_x real, ADD COLUMN map_z real, ADD CHECK ((map_x IS NULL) = (map_z IS NULL))")
+                    .execute(&mut *tx).await?;
+            }
             tx.commit().await?;
             Self::read(&mut connection).await
         })
@@ -74,6 +81,11 @@ impl Project {
                 scene: row.try_get("scene")?,
                 #[cfg(any(feature = "studio", test))]
                 floor: row.try_get("floor")?,
+                #[cfg(any(feature = "studio", test))]
+                map_position: row
+                    .try_get::<Option<f32>, _>("map_x")?
+                    .zip(row.try_get("map_z")?)
+                    .map(|(x, z)| [x, z]),
                 spawn: point(&row)?,
                 yaw: row.try_get("yaw")?,
                 doors: std::array::from_fn(|_| Exit {
@@ -193,8 +205,11 @@ impl Project {
         .await?;
         for (i, room) in self.rooms.iter().enumerate() {
             let [x, y, z] = room.spawn;
-            sqlx::query("INSERT INTO locations (id,name,scene,floor,x,y,z,yaw) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
-                .bind(i as i32)
+            sqlx::query(
+                "INSERT INTO locations (id,name,scene,floor,x,y,z,yaw,map_x,map_z)
+                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            )
+            .bind(i as i32)
             .bind(&room.name)
             .bind(&room.scene)
             .bind(room.floor)
@@ -202,7 +217,10 @@ impl Project {
             .bind(y)
             .bind(z)
             .bind(room.yaw)
-            .execute(&mut *tx).await?;
+            .bind(room.map_position.map(|pos| pos[0]))
+            .bind(room.map_position.map(|pos| pos[1]))
+            .execute(&mut *tx)
+            .await?;
         }
         for (i, room) in self.rooms.iter().enumerate() {
             for (side, door) in room.doors.iter().enumerate() {
@@ -317,6 +335,8 @@ mod tests {
             }
             project.start = 1;
             project.rooms[1].floor = -3;
+            project.rooms[1].map_position = Some([17.5, -22.]);
+            project.rooms[1].spawn = [0., 0., 2.55];
             project.rooms[0].doors[0].target = None;
             project.flashlight = None;
             project.rooms[1].objects.push(Object {
@@ -353,6 +373,8 @@ mod tests {
             let saved = Project::read(&mut connection).await?;
             assert_eq!(saved.revision, 1);
             assert_eq!(saved.rooms[1].floor, -3);
+            assert_eq!(saved.rooms[1].map_position, Some([17.5, -22.]));
+            assert_eq!(saved.rooms[1].spawn, [0., 0., 2.55]);
             assert_eq!(saved.doors(0).len(), 1);
             let mut player = crate::door::Scene::load(&saved, None)?.player;
             assert!(player.inventory.flashlight().is_none());

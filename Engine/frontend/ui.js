@@ -3,11 +3,11 @@ import {
  Move, Rotate3d, Plus, Scan, Minus, Flag, DoorOpen, Copy, Trash2, ArrowLeft,
  MapPin, Crosshair, SlidersHorizontal, ArrowRight, CornerDownRight,
  ChevronRight, Sun, Package, Check, X, Navigation, LocateFixed, CirclePlus,
- CircleDot, Milestone
+ Map, CircleDot, Milestone
 } from "lucide"
 import {thumbnail,objectKey} from "./preview.js"
 
-const icons={Layers,Box,GitFork,Maximize,Minimize,Save,MousePointer2,Move,Rotate3d,Plus,Scan,Minus,Flag,DoorOpen,Copy,Trash2,ArrowLeft,MapPin,Crosshair,SlidersHorizontal,ArrowRight,CornerDownRight,ChevronRight,Sun,Package,Check,X,Navigation,LocateFixed,CirclePlus,CircleDot,Milestone}
+const icons={Layers,Box,GitFork,Maximize,Minimize,Save,MousePointer2,Move,Rotate3d,Plus,Scan,Minus,Flag,DoorOpen,Copy,Trash2,ArrowLeft,MapPin,Crosshair,SlidersHorizontal,ArrowRight,CornerDownRight,ChevronRight,Sun,Package,Check,X,Navigation,LocateFixed,CirclePlus,Map,CircleDot,Milestone}
 export const $=selector=>document.querySelector(selector)
 export const icon=name=>'<i data-lucide="'+name+'"></i>'
 export const escapeText=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -71,7 +71,7 @@ export function roomsPanel(p,selected,tab) {
   hydrate(list)
 }
 
-export function roomPanel(p,index) {
+export function roomPanel(p,index,tab) {
   const r=p.rooms[index]
   const key="rooms."+index+"."
   const labels=p.rooms.map(room=>room.name+" · эт. "+room.floor)
@@ -86,8 +86,18 @@ export function roomPanel(p,index) {
       <input type="checkbox" data-action="start" ${p.start===index?"checked disabled":""}>Стартовая локация
     </label>
   </section>
+  ${tab==="map"?`<section>
+    <h3>${icon("map")}Центр на карте, м</h3>
+    <div class="grid grid-cols-2 gap-2">
+      ${field("X",key+"map_position.0",r.map_position[0],"number")}
+      ${field("Z",key+"map_position.1",r.map_position[1],"number")}
+    </div>
+    <button class="primary" data-action="editRoom">${icon("box")}Открыть сцену</button>
+    <small class="text-slate-500">Зелёный · спавн &nbsp; Оранжевый · предмет<br>Пунктир · переход между этажами</small>
+  </section>`:""}
   <section>
     <h3>${icon("navigation")}Точка появления</h3>
+    <button class="tint" data-action="spawn">${icon("map-pin")}Поставить спавн в сцене</button>
     ${coords(key+"spawn",r.spawn)}
     ${field("Поворот, °",key+"yaw",r.yaw,"number")}
   </section>

@@ -7,7 +7,9 @@ CREATE TABLE locations (
     scene text NOT NULL,
     floor integer NOT NULL,
     x real NOT NULL, y real NOT NULL, z real NOT NULL,
-    yaw real NOT NULL
+    yaw real NOT NULL,
+    map_x real, map_z real,
+    CHECK ((map_x IS NULL) = (map_z IS NULL))
 );
 
 CREATE TABLE doors (
@@ -51,7 +53,7 @@ CREATE TABLE game (
     revision bigint NOT NULL DEFAULT 0
 );
 
-INSERT INTO locations VALUES
+INSERT INTO locations (id,name,scene,floor,x,y,z,yaw) VALUES
     (0, 'ServiceCorridor', 'ServiceCorridor', 1, 0, 0, 4, 0),
     (1, 'Basement', 'Basement', -1, 0, 0, 2.81, 0),
     (2, 'Corridor', 'Corridor', 1, 2, 1, 4, 0);

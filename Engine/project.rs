@@ -22,6 +22,8 @@ pub struct Room {
     pub scene: String,
     #[cfg(any(feature = "studio", test))]
     pub floor: i32,
+    #[cfg(any(feature = "studio", test))]
+    pub map_position: Option<[f32; 2]>,
     pub spawn: [f32; 3],
     pub yaw: f32,
     pub doors: [Exit; 2],
@@ -96,6 +98,13 @@ impl Project {
                     && !massacre::scene_path(Path::new(&room.scene)).is_file())
             {
                 return Err(format!("Сцена «{}» не найдена", room.scene).into());
+            }
+            #[cfg(any(feature = "studio", test))]
+            if room
+                .map_position
+                .is_some_and(|point| point.iter().any(|v| !v.is_finite()))
+            {
+                return Err(format!("Проверьте положение на карте: {}", room.name).into());
             }
             for exit in &room.doors {
                 if exit.target.is_some_and(|t| t >= self.rooms.len() || t == i) {

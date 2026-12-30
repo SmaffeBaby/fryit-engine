@@ -1,7 +1,7 @@
 use crate::{
     door::{Door, Scene},
     door_animation::{self, View},
-    items::{Item, Pickup},
+    items::Pickup,
     level::{Block, Player, PointLight, StaticMesh},
 };
 use bytemuck::{Pod, Zeroable};
@@ -126,62 +126,13 @@ pub(crate) fn mesh(world: &hecs::World, doors: &[Door]) -> Vec<Vertex> {
     vertices
 }
 
+mod avatar;
+mod models;
+
 pub(crate) fn pickup_mesh(pickups: &[Pickup]) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     for pickup in pickups {
-        let mut part = |offset, half, color| {
-            box_vertices(
-                &mut vertices,
-                &Block {
-                    center: pickup.position + offset,
-                    half,
-                    color,
-                },
-                Quat::IDENTITY,
-            );
-        };
-        match pickup.item {
-            Item::EnergyDrink => {
-                for (height, half_height, width, color) in [
-                    (0.12, 0.12, 0.064, [0.85, 0.24, 0.055]),
-                    (0.13, 0.032, 0.066, [1.2, 1.1, 0.65]),
-                    (0.245, 0.009, 0.062, [0.65, 0.65, 0.6]),
-                ] {
-                    part(
-                        Vec3::Y * height,
-                        Vec3::new(width, half_height, width),
-                        color,
-                    );
-                }
-            }
-            Item::Flashlight { on } => {
-                part(
-                    Vec3::new(-0.035, 0.06, 0.),
-                    Vec3::new(0.10, 0.038, 0.038),
-                    [0.24, 0.32, 0.27],
-                );
-                part(
-                    Vec3::new(0.03, 0.1, 0.),
-                    Vec3::new(0.025, 0.008, 0.02),
-                    [0.9, 0.28, 0.07],
-                );
-                part(
-                    Vec3::new(0.095, 0.06, 0.),
-                    Vec3::new(0.038, 0.06, 0.06),
-                    [0.4, 0.46, 0.4],
-                );
-                let lens = if on {
-                    [2., 1.65, 1.1]
-                } else {
-                    [0.6, 0.65, 0.6]
-                };
-                part(
-                    Vec3::new(0.137, 0.06, 0.),
-                    Vec3::new(0.004, 0.05, 0.05),
-                    lens,
-                );
-            }
-        }
+        models::supply(&mut vertices, pickup.item, pickup.position, Quat::IDENTITY);
     }
     vertices
 }
@@ -280,6 +231,7 @@ pub struct Renderer {
     queue: Queue,
     pipeline: RenderPipeline,
     level: Level,
+    avatar: avatar::Avatar,
     gate_data: Vec<Vertex>,
     gate_buffer: Option<Buffer>,
     pickups: Vec<Pickup>,
@@ -464,6 +416,7 @@ impl Renderer {
             queue,
             pipeline,
             level,
+            avatar: avatar::Avatar::default(),
             gate_data: Vec::new(),
             gate_buffer: None,
             pickups: Vec::new(),
@@ -610,6 +563,10 @@ impl Renderer {
             )
         };
         let proj = Mat4::perspective_rh(1.25, WIDTH as f32 / HEIGHT as f32, 0.05, 60.);
+        if !film {
+            self.avatar
+                .update(&self.device, &self.queue, player, hud.held(player), time);
+        }
         let mut camera = Camera {
             view_proj: (proj
                 * Mat4::look_to_rh(
@@ -663,6 +620,7 @@ impl Renderer {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..*count, 0..1);
                 }
+                self.avatar.draw(&mut pass);
             }
         }
         let controls = Tape {

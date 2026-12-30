@@ -85,7 +85,7 @@ fn visit(
     Ok(())
 }
 
-fn read_mesh(
+pub(crate) fn read_mesh(
     primitive: Primitive,
     transform: Mat4,
     buffers: &[Data],
