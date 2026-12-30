@@ -1,0 +1,335 @@
+use crate::level::{Block, Player};
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use std::sync::Arc;
+use wgpu::{util::DeviceExt, *};
+use winit::window::Window;
+
+const WIDTH: u32 = 320;
+const HEIGHT: u32 = 240;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    position: [f32; 3],
+    color: [f32; 3],
+    normal: [f32; 3],
+}
+
+fn mesh(world: &hecs::World) -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    for (_, block) in world.query::<&Block>().iter() {
+        for (axis, u, v) in [
+            (Vec3::X, Vec3::Y, Vec3::Z),
+            (Vec3::Y, Vec3::Z, Vec3::X),
+            (Vec3::Z, Vec3::X, Vec3::Y),
+        ] {
+            for normal in [axis, -axis] {
+                for corner in [-u - v, u - v, u + v, -u - v, u + v, -u + v] {
+                    let position = block.center + block.half * (normal + corner);
+                    vertices.push(Vertex {
+                        position: position.to_array(),
+                        color: block.color,
+                        normal: normal.to_array(),
+                    });
+                }
+            }
+        }
+    }
+    vertices
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Camera {
+    view_proj: [[f32; 4]; 4],
+    eye: [f32; 3],
+    fog: f32,
+    forward: [f32; 3],
+    lamp: f32,
+    snap: f32,
+    time: f32,
+    padding: [f32; 2],
+}
+
+pub struct Settings {
+    pub flashlight: bool,
+    pub editor: bool,
+    fog: f32,
+    snap: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            flashlight: true,
+            editor: false,
+            fog: 0.095,
+            snap: 1.,
+        }
+    }
+}
+
+pub struct Renderer {
+    surface: Surface<'static>,
+    config: SurfaceConfiguration,
+    device: Device,
+    queue: Queue,
+    pipeline: RenderPipeline,
+    vertices: Buffer,
+    count: u32,
+    camera: Buffer,
+    bindings: BindGroup,
+    color: TextureView,
+    depth: TextureView,
+    ui: egui_wgpu::Renderer,
+    image: egui::TextureId,
+    pub input: egui_winit::State,
+}
+
+impl Renderer {
+    pub async fn new(
+        window: Arc<Window>,
+        world: &hecs::World,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let instance = Instance::default();
+        let surface = instance.create_surface(window.clone())?;
+        let adapter = instance
+            .request_adapter(&RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .ok_or("No graphics adapter")?;
+        let (device, queue) = adapter
+            .request_device(&DeviceDescriptor::default(), None)
+            .await?;
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .ok_or("Unsupported surface")?;
+        if let Some(format) = surface
+            .get_capabilities(&adapter)
+            .formats
+            .into_iter()
+            .find(|f| !f.is_srgb())
+        {
+            config.format = format;
+        }
+        surface.configure(&device, &config);
+        let shader = device.create_shader_module(include_wgsl!("scene.wgsl"));
+        let target = |format, usage| {
+            device
+                .create_texture(&TextureDescriptor {
+                    label: None,
+                    size: Extent3d {
+                        width: WIDTH,
+                        height: HEIGHT,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: TextureUsages::RENDER_ATTACHMENT | usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let format = TextureFormat::Rgba8Unorm;
+        let color = target(format, TextureUsages::TEXTURE_BINDING);
+        let depth = target(TextureFormat::Depth32Float, TextureUsages::empty());
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Corridor"),
+            layout: None,
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3],
+                }],
+            },
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            primitive: Default::default(),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+        });
+        let data = mesh(world);
+        let vertices = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Level"),
+            contents: bytemuck::cast_slice(&data),
+            usage: BufferUsages::VERTEX,
+        });
+        let camera = device.create_buffer(&BufferDescriptor {
+            label: Some("Camera"),
+            size: size_of::<Camera>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bindings = device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            }],
+        });
+        let mut ui = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
+        let image = ui.register_native_texture(&device, &color, FilterMode::Nearest);
+        let input = egui_winit::State::new(
+            egui::Context::default(),
+            egui::ViewportId::ROOT,
+            &*window,
+            Some(window.scale_factor() as f32),
+            None,
+            None,
+        );
+        Ok(Self {
+            surface,
+            config,
+            device,
+            queue,
+            pipeline,
+            vertices,
+            count: data.len() as u32,
+            camera,
+            bindings,
+            color,
+            depth,
+            ui,
+            image,
+            input,
+        })
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.config.width = width;
+            self.config.height = height;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        window: &Window,
+        player: &Player,
+        settings: &mut Settings,
+        time: f32,
+        captured: bool,
+    ) -> Result<(), SurfaceError> {
+        let frame = self.surface.get_current_texture()?;
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let ctx = self.input.egui_ctx().clone();
+        let output = ctx.run(self.input.take_egui_input(window),|ctx| {
+            let screen = ctx.screen_rect();
+            let size = egui::vec2(WIDTH as f32,HEIGHT as f32);
+            let scale = (screen.size()/size).min_elem();
+            ctx.layer_painter(egui::LayerId::background()).image(self.image,
+                egui::Rect::from_center_size(screen.center(),size*scale),
+                egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
+            if settings.editor {
+                egui::Window::new("Fryit / Scene").resizable(false).show(ctx,|ui|{
+                    ui.label(format!("Camera  {:.2?}",player.eye().to_array()));
+                    ui.checkbox(&mut settings.flashlight,"Flashlight");
+                    ui.add(egui::Slider::new(&mut settings.fog,0.0..=0.3).text("Fog"));
+                    ui.add(egui::Slider::new(&mut settings.snap,0.0..=1.0).text("Vertex snap"));
+                    ui.label("F1   Return to game");
+                });
+            } else if !captured {
+                egui::Area::new("controls".into()).anchor(egui::Align2::CENTER_BOTTOM,[0.,-16.]).show(ctx,|ui|{
+                    egui::Frame::popup(ui.style()).show(ui,|ui|{ui.label("Click to look    WASD   Move    F   Light    F1   Editor    Esc   Cursor");});
+                });
+            }
+        });
+        self.input
+            .handle_platform_output(window, output.platform_output);
+        let eye = player.eye();
+        let forward = player.forward() * player.pitch.cos() + Vec3::Y * player.pitch.sin();
+        let proj = Mat4::perspective_rh(1.25, WIDTH as f32 / HEIGHT as f32, 0.05, 60.);
+        let camera = Camera {
+            view_proj: (proj * Mat4::look_to_rh(eye, forward, Vec3::Y)).to_cols_array_2d(),
+            eye: eye.to_array(),
+            fog: settings.fog,
+            forward: forward.to_array(),
+            lamp: settings.flashlight as u8 as f32,
+            snap: settings.snap,
+            time,
+            padding: [0.; 2],
+        };
+        self.queue
+            .write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(attachment(&self.color))],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.),
+                        store: StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bindings, &[]);
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            pass.draw(0..self.count, 0..1);
+        }
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [self.config.width, self.config.height],
+            pixels_per_point: output.pixels_per_point,
+        };
+        let jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
+        for (id, delta) in &output.textures_delta.set {
+            self.ui
+                .update_texture(&self.device, &self.queue, *id, delta);
+        }
+        let commands =
+            self.ui
+                .update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &screen);
+        {
+            let pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(attachment(&view))],
+                ..Default::default()
+            });
+            self.ui.render(&mut pass.forget_lifetime(), &jobs, &screen);
+        }
+        self.queue
+            .submit(commands.into_iter().chain([encoder.finish()]));
+        frame.present();
+        for id in &output.textures_delta.free {
+            self.ui.free_texture(id);
+        }
+        Ok(())
+    }
+}
+
+fn attachment(view: &TextureView) -> RenderPassColorAttachment<'_> {
+    RenderPassColorAttachment {
+        view,
+        resolve_target: None,
+        ops: Operations {
+            load: LoadOp::Clear(Color::BLACK),
+            store: StoreOp::Store,
+        },
+    }
+}
