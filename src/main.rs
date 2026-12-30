@@ -84,9 +84,11 @@ impl Game {
         let forward = self.player.forward();
         let direction = forward * (held(KeyCode::KeyW) - held(KeyCode::KeyS)) as f32
             + forward.cross(glam::Vec3::Y) * (held(KeyCode::KeyD) - held(KeyCode::KeyA)) as f32;
+        let sprint =
+            self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
         const DT: f32 = 1. / 60.;
         while self.accumulator >= DT {
-            self.player.step(direction, DT);
+            self.player.step(direction, sprint, DT);
             self.accumulator -= DT;
         }
         match self.renderer.draw(
