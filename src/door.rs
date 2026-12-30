@@ -1,12 +1,13 @@
 use crate::{
     importer,
+    items::Pickup,
     level::{Block, Player},
     massacre,
 };
 use glam::Vec3;
-use std::{error::Error, path::Path};
+use std::{collections::HashMap, error::Error, path::Path};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Area {
     ServiceCorridor,
     Basement,
@@ -54,6 +55,9 @@ pub struct Door {
     pub inward: Vec3,
 }
 
+// An empty saved list means all supplies in that room were taken.
+pub type RoomItems = HashMap<Area, Vec<Pickup>>;
+
 impl Door {
     pub fn in_reach(self, player: &Player) -> bool {
         let offset = player.eye() - self.feet;
@@ -67,7 +71,11 @@ impl Door {
         hit.x.abs() < 0.86 && (0. ..=2.3).contains(&hit.y)
     }
 
-    pub fn enter(self, player: &Player) -> Result<Scene, Box<dyn Error>> {
+    pub fn enter(
+        self,
+        player: &mut Player,
+        items: &mut RoomItems,
+    ) -> Result<Scene, Box<dyn Error>> {
         let mut scene = Scene::load(Some(Path::new(self.to.name())))?;
         let exit = scene
             .doors
@@ -77,6 +85,12 @@ impl Door {
         scene
             .player
             .arrive(exit.feet + exit.inward * 1.4, exit.inward, player);
+        // Change ownership only after the level and the return door are valid.
+        scene.player.inventory = std::mem::take(&mut player.inventory);
+        items.insert(self.from, std::mem::take(&mut player.pickups));
+        if let Some(saved) = items.remove(&self.to) {
+            scene.player.pickups = saved;
+        }
         Ok(scene)
     }
 }
@@ -129,13 +143,49 @@ impl Scene {
 mod tests {
     use super::*;
     #[test]
+    fn backpack_travels_but_dropped_items_stay_in_their_room() {
+        use crate::items::Item;
+
+        let mut rooms = RoomItems::default();
+        let mut start = Scene::load(None).unwrap().player;
+        let forward = start.forward();
+        for _ in 0..90 {
+            start.step(forward, false, 1. / 60.);
+        }
+        let count = start.pickups.len();
+        assert_eq!(start.collect(), Ok(Item::EnergyDrink));
+        let can = start.inventory.slot(1).unwrap();
+        start.inventory.bind(can, 4);
+        start
+            .use_item(start.inventory.flashlight().unwrap())
+            .unwrap();
+        let door = Area::ServiceCorridor.doors()[1];
+        let mut basement = door.enter(&mut start, &mut rooms).unwrap().player;
+        assert_eq!(basement.inventory.slot(4), Some(can));
+        assert!(!basement.inventory.light_on());
+        let lamp = basement.inventory.flashlight().unwrap();
+        basement.drop_item(lamp).unwrap();
+        let dropped = basement.pickups[basement.nearby().unwrap()];
+        let exit = Area::Basement.doors()[0];
+        let mut back = exit.enter(&mut basement, &mut rooms).unwrap().player;
+        assert_eq!(back.pickups.len(), count - 1);
+        assert!(back.inventory.flashlight().is_none());
+        assert_eq!(back.inventory.slot(4), Some(0));
+        let mut again = door.enter(&mut back, &mut rooms).unwrap().player;
+        assert!(again.pickups.contains(&dropped));
+        assert_eq!(again.collect(), Ok(Item::Flashlight { on: false }));
+        assert!(!again.inventory.light_on());
+    }
+
+    #[test]
     fn walk_to_every_exit_and_back() {
         for area in [Area::ServiceCorridor, Area::Basement, Area::Corridor] {
             for door in area.doors() {
-                let source = Scene::load(Some(Path::new(area.name()))).unwrap();
-                let player = &source.player;
+                let mut source = Scene::load(Some(Path::new(area.name()))).unwrap();
+                let player = &mut source.player;
+                let mut rooms = RoomItems::default();
                 let exit = door.to.doors().into_iter().find(|d| d.to == area).unwrap();
-                let mut next = door.enter(player).unwrap();
+                let mut next = door.enter(player, &mut rooms).unwrap();
                 assert!(next.player.forward().abs_diff_eq(exit.inward, 0.001));
                 assert!(!exit.in_reach(&next.player));
                 next.player.yaw += std::f32::consts::PI;
@@ -148,7 +198,7 @@ mod tests {
                     "{exit:?} {:?}",
                     next.player.eye()
                 );
-                let back = exit.enter(&next.player).unwrap();
+                let back = exit.enter(&mut next.player, &mut rooms).unwrap();
                 assert!(back.player.forward().abs_diff_eq(door.inward, 0.001));
                 assert!(back
                     .player

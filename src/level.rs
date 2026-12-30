@@ -1,3 +1,7 @@
+use crate::{
+    inventory::Inventory,
+    items::{Item, Pickup},
+};
 use glam::Vec3;
 use hecs::World;
 use rapier3d::{control::KinematicCharacterController, prelude::*};
@@ -40,6 +44,8 @@ const SPRINT_SECONDS: f32 = 5.;
 const RECOVERY_SECONDS: f32 = 8.;
 
 pub struct Player {
+    pub inventory: Inventory,
+    pub pickups: Vec<Pickup>,
     position: Isometry<f32>,
     shape: Capsule,
     controller: KinematicCharacterController,
@@ -90,6 +96,8 @@ impl Player {
         let mut queries = QueryPipeline::new();
         queries.update(&colliders);
         Ok(Self {
+            inventory: Inventory::default(),
+            pickups: scene.query::<&Pickup>().iter().map(|(_, p)| *p).collect(),
             position: Isometry::translation(feet.x, feet.y + 0.91, feet.z),
             shape: Capsule::new_y(0.6, 0.3),
             controller: KinematicCharacterController::default(),
@@ -130,6 +138,111 @@ impl Player {
         self.exhausted
     }
 
+    pub fn nearby(&self) -> Option<usize> {
+        let reach_origin = self.eye() - Vec3::Y * 0.65;
+        self.pickups
+            .iter()
+            .enumerate()
+            .filter_map(|(id, pickup)| {
+                let target = pickup.position + Vec3::Y * 0.06;
+                let distance = target.distance(reach_origin);
+                (distance <= 1.65 && self.clear_path(self.eye(), target)).then_some((id, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+    }
+
+    pub fn collect(&mut self) -> Result<Item, &'static str> {
+        let id = self.nearby().ok_or("Рядом нет предметов")?;
+        let item = self.pickups[id].item;
+        if !self.inventory.insert(item) {
+            return Err("В рюкзаке нет места");
+        }
+        self.pickups.swap_remove(id);
+        Ok(item)
+    }
+
+    fn clear_path(&self, from: Vec3, to: Vec3) -> bool {
+        let ray = Ray::new(from.to_array().into(), (to - from).to_array().into());
+        self.queries
+            .cast_ray(
+                &self.bodies,
+                &self.colliders,
+                &ray,
+                1.,
+                true,
+                QueryFilter::default(),
+            )
+            .is_none()
+    }
+
+    fn drop_position(&self) -> Option<Vec3> {
+        let chest = self.eye() - Vec3::Y * 0.65;
+        let forward = self.forward();
+        let side = forward.cross(Vec3::Y);
+        // Search from straight ahead to either side, staying within pickup range.
+        for distance in [1.05, 0.72, 0.42] {
+            for offset in [0., 0.34, -0.34, 0.68, -0.68] {
+                let start = chest + forward * distance + side * offset;
+                let ray = Ray::new(start.to_array().into(), (-Vec3::Y).to_array().into());
+                let Some((_, hit)) = self.queries.cast_ray_and_get_normal(
+                    &self.bodies,
+                    &self.colliders,
+                    &ray,
+                    1.12,
+                    true,
+                    QueryFilter::default(),
+                ) else {
+                    continue;
+                };
+                if hit.normal.y < 0.95 || hit.time_of_impact < 0.68 {
+                    continue;
+                }
+                let position = start - Vec3::Y * hit.time_of_impact;
+                if !self.clear_path(self.eye(), position + Vec3::Y * 0.06)
+                    || self
+                        .pickups
+                        .iter()
+                        .any(|p| p.position.distance(position) < 0.32)
+                {
+                    continue;
+                }
+                // Leave clearance for both the horizontal flashlight and the upright can.
+                let center = position + Vec3::Y * 0.14;
+                if self
+                    .queries
+                    .intersection_with_shape(
+                        &self.bodies,
+                        &self.colliders,
+                        &Isometry::translation(center.x, center.y, center.z),
+                        &Cuboid::new(vector![0.15, 0.13, 0.08]),
+                        QueryFilter::default(),
+                    )
+                    .is_none()
+                {
+                    return Some(position);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn drop_item(&mut self, id: usize) -> Result<Item, &'static str> {
+        let position = self.drop_position().ok_or("На полу нет свободного места")?;
+        let item = self.inventory.remove(id);
+        self.pickups.push(Pickup { position, item });
+        Ok(item)
+    }
+
+    pub fn use_item(&mut self, id: usize) -> Result<(), &'static str> {
+        if self.inventory.activate(id, self.stamina)? == Item::EnergyDrink {
+            self.stamina = 1.;
+            self.exhausted = false;
+            self.recovery_delay = 0.;
+        }
+        Ok(())
+    }
+
     pub fn step(&mut self, direction: Vec3, sprint: bool, dt: f32) {
         let sprinting = sprint && !self.exhausted && direction != Vec3::ZERO;
         let speed = if sprinting { SPRINT_SPEED } else { WALK_SPEED };
@@ -164,6 +277,59 @@ impl Player {
             }
         }
     }
+}
+
+#[test]
+fn drop_and_recover_flashlight_without_losing_state_or_bindings() {
+    let scene = crate::massacre::corridor();
+    let mut player = Player::new(&scene).unwrap();
+    player.inventory.insert(Item::EnergyDrink);
+    player.use_item(0).unwrap();
+    let lamp = Item::Flashlight { on: false };
+    assert_eq!(player.drop_item(0), Ok(lamp));
+    assert!(player.inventory.flashlight().is_none());
+    assert_eq!(player.inventory.slot(0), None);
+    assert_eq!(player.inventory.slot(1), Some(0));
+    let pickup = player.pickups[player.nearby().unwrap()];
+    assert!(pickup.position.y.abs() < 0.001);
+    assert_eq!(player.collect(), Ok(lamp));
+    assert_eq!(player.inventory.slot(0), Some(1));
+    assert!(!player.inventory.light_on());
+    assert!(player.collect().is_err());
+    player.use_item(1).unwrap();
+    assert!(player.inventory.light_on());
+}
+
+#[test]
+fn no_floor_keeps_the_item_and_its_slot() {
+    let mut scene = World::new();
+    scene.spawn((Spawn::default(),));
+    let mut player = Player::new(&scene).unwrap();
+    assert!(player.drop_item(0).is_err());
+    assert_eq!(player.inventory.slot(0), Some(0));
+    assert!(player.inventory.light_on());
+    assert!(player.pickups.is_empty());
+}
+
+#[test]
+fn collect_and_drink_after_sprinting() {
+    let mut scene = World::new();
+    scene.spawn((Spawn::default(),));
+    scene.spawn((Pickup::drink(Vec3::ZERO),));
+    let mut player = Player::new(&scene).unwrap();
+    assert_eq!(player.collect(), Ok(Item::EnergyDrink));
+    assert!(player.nearby().is_none());
+    assert!(player.collect().is_err());
+    let id = player.inventory.slot(1).unwrap();
+    assert!(player.use_item(id).is_err());
+    for _ in 0..300 {
+        player.step(Vec3::NEG_Z, true, 1. / 60.);
+    }
+    assert!(player.exhausted());
+    player.use_item(id).unwrap();
+    assert!(!player.exhausted());
+    assert_eq!(player.stamina(), 1.);
+    assert_eq!(player.inventory.slot(1), None);
 }
 
 #[test]

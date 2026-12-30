@@ -31,6 +31,11 @@ fn visit(
     spawn: &mut Option<Spawn>,
 ) -> Result<(), Box<dyn Error>> {
     let transform = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+    if node.name() == Some("EnergyDrink") {
+        world.spawn((crate::items::Pickup::drink(
+            transform.transform_point3(Vec3::ZERO),
+        ),));
+    }
     if node.name() == Some("PlayerSpawn") {
         if spawn.is_some() {
             return Err("Multiple PlayerSpawn nodes".into());

@@ -1,11 +1,11 @@
-use crate::level::{Block, Player, PointLight, StaticMesh};
 use crate::{
     door::{Door, Scene},
     door_animation::{self, View},
+    items::{Item, Pickup},
+    level::{Block, Player, PointLight, StaticMesh},
 };
 use bytemuck::{Pod, Zeroable};
-use glam::Quat;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use std::sync::Arc;
 use wgpu::{util::DeviceExt, *};
 use winit::window::Window;
@@ -126,6 +126,66 @@ fn mesh(world: &hecs::World, doors: &[Door]) -> Vec<Vertex> {
     vertices
 }
 
+fn pickup_mesh(pickups: &[Pickup]) -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    for pickup in pickups {
+        let mut part = |offset, half, color| {
+            box_vertices(
+                &mut vertices,
+                &Block {
+                    center: pickup.position + offset,
+                    half,
+                    color,
+                },
+                Quat::IDENTITY,
+            );
+        };
+        match pickup.item {
+            Item::EnergyDrink => {
+                for (height, half_height, width, color) in [
+                    (0.12, 0.12, 0.064, [0.85, 0.24, 0.055]),
+                    (0.13, 0.032, 0.066, [1.2, 1.1, 0.65]),
+                    (0.245, 0.009, 0.062, [0.65, 0.65, 0.6]),
+                ] {
+                    part(
+                        Vec3::Y * height,
+                        Vec3::new(width, half_height, width),
+                        color,
+                    );
+                }
+            }
+            Item::Flashlight { on } => {
+                part(
+                    Vec3::new(-0.035, 0.06, 0.),
+                    Vec3::new(0.10, 0.038, 0.038),
+                    [0.24, 0.32, 0.27],
+                );
+                part(
+                    Vec3::new(0.03, 0.1, 0.),
+                    Vec3::new(0.025, 0.008, 0.02),
+                    [0.9, 0.28, 0.07],
+                );
+                part(
+                    Vec3::new(0.095, 0.06, 0.),
+                    Vec3::new(0.038, 0.06, 0.06),
+                    [0.4, 0.46, 0.4],
+                );
+                let lens = if on {
+                    [2., 1.65, 1.1]
+                } else {
+                    [0.6, 0.65, 0.6]
+                };
+                part(
+                    Vec3::new(0.137, 0.06, 0.),
+                    Vec3::new(0.004, 0.05, 0.05),
+                    lens,
+                );
+            }
+        }
+    }
+    vertices
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Camera {
@@ -151,7 +211,6 @@ struct Tape {
 }
 
 pub struct Settings {
-    pub flashlight: bool,
     pub editor: bool,
     fog: f32,
     snap: f32,
@@ -162,7 +221,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            flashlight: true,
             editor: false,
             fog: 0.04,
             snap: 0.,
@@ -208,6 +266,12 @@ impl Level {
     }
 }
 
+pub struct FrameState {
+    pub time: f32,
+    pub captured: bool,
+    pub view: View,
+}
+
 pub struct Renderer {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
@@ -217,6 +281,8 @@ pub struct Renderer {
     level: Level,
     gate_data: Vec<Vertex>,
     gate_buffer: Option<Buffer>,
+    pickups: Vec<Pickup>,
+    pickup_buffer: Option<(Buffer, u32)>,
     camera: Buffer,
     bindings: BindGroup,
     tape: Buffer,
@@ -399,6 +465,8 @@ impl Renderer {
             level,
             gate_data: Vec::new(),
             gate_buffer: None,
+            pickups: Vec::new(),
+            pickup_buffer: None,
             camera,
             bindings,
             tape,
@@ -428,56 +496,89 @@ impl Renderer {
     pub fn draw(
         &mut self,
         window: &Window,
-        player: &Player,
+        player: &mut Player,
+        hud: &mut crate::hud::Hud,
         settings: &mut Settings,
-        time: f32,
-        captured: bool,
-        view: View,
+        state: FrameState,
     ) -> Result<(), SurfaceError> {
-        let door_view = view;
+        let FrameState {
+            time,
+            captured,
+            view: door_view,
+        } = state;
         let frame = self.surface.get_current_texture()?;
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let ctx = self.input.egui_ctx().clone();
-        let output = ctx.run(self.input.take_egui_input(window),|ctx| {
+        let output = ctx.run(self.input.take_egui_input(window), |ctx| {
             let screen = ctx.screen_rect();
-            let size = egui::vec2(WIDTH as f32,HEIGHT as f32);
-            let scale = (screen.size()/size).min_elem();
+            let size = egui::vec2(WIDTH as f32, HEIGHT as f32);
+            let scale = (screen.size() / size).min_elem();
             let scene = egui::Rect::from_center_size(screen.center(), size * scale);
-            ctx.layer_painter(egui::LayerId::background()).image(self.image, scene,
-                egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
-            if let View::Fade(black) | View::Film(_,black) = door_view {
-                ctx.layer_painter(egui::LayerId::background()).rect_filled(screen,0.,egui::Color32::from_black_alpha((black*255.) as u8));
-            } else if settings.editor {
-                egui::Window::new("Fryit / Scene").resizable(false).show(ctx,|ui|{
-                    ui.label(format!("Camera  {:.2?}",player.eye().to_array()));
-                    ui.checkbox(&mut settings.flashlight,"Flashlight");
-                    ui.add(egui::Slider::new(&mut settings.fog,0.0..=0.3).text("Fog"));
-                    ui.add(egui::Slider::new(&mut settings.snap,0.0..=1.0).text("Vertex snap"));
-                    ui.add(egui::Slider::new(&mut settings.vhs,0.0..=1.0).text("VHS"));
-                    ui.add(egui::Slider::new(&mut settings.grain,0.0..=1.0).text("Film grain"));
-                    ui.label("F1   Return to game");
-                });
-            } else if !captured {
-                egui::Area::new("controls".into()).anchor(egui::Align2::CENTER_BOTTOM,[0.,-16.]).show(ctx,|ui|{
-                    egui::Frame::popup(ui.style()).show(ui,|ui|{ui.label("Click to look    WASD   Move    Shift   Sprint    E   Door    F   Light    F1   Editor    Esc   Cursor");});
-                });
-            } else {
-                draw_stamina(ctx, scene, player);
-                if let View::Play(Some(door))=door_view {
-                    egui::Area::new("use_gate".into()).anchor(egui::Align2::CENTER_CENTER,[0.,scene.height()*0.22]).show(ctx,|ui|{
-                        egui::Frame::popup(ui.style()).show(ui,|ui|{
-                            ui.horizontal(|ui|{
-                                ui.label(egui::RichText::new("[ E ]").strong().color(egui::Color32::from_rgb(240,185,104)));
-                                ui.label(format!("Открыть  ·  {}",door.to.name()));
-                            });
+            ctx.layer_painter(egui::LayerId::background()).image(
+                self.image,
+                scene,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                egui::Color32::WHITE,
+            );
+            if let View::Fade(black) | View::Film(_, black) = door_view {
+                ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                    screen,
+                    0.,
+                    egui::Color32::from_black_alpha((black * 255.) as u8),
+                );
+            }
+            if hud.paused() {
+                hud.pause_menu(ctx);
+            } else if let View::Play(door) = door_view {
+                if settings.editor {
+                    egui::Window::new("Fryit / Scene")
+                        .resizable(false)
+                        .show(ctx, |ui| {
+                            ui.label(format!("Camera  {:.2?}", player.eye().to_array()));
+                            if let Some(id) = player.inventory.flashlight() {
+                                let mut on = player.inventory.light_on();
+                                if ui.checkbox(&mut on, "Flashlight").changed() {
+                                    let _ = player.use_item(id);
+                                }
+                            }
+                            ui.add(egui::Slider::new(&mut settings.fog, 0.0..=0.3).text("Fog"));
+                            ui.add(
+                                egui::Slider::new(&mut settings.snap, 0.0..=1.0)
+                                    .text("Vertex snap"),
+                            );
+                            ui.add(egui::Slider::new(&mut settings.vhs, 0.0..=1.0).text("VHS"));
+                            ui.add(
+                                egui::Slider::new(&mut settings.grain, 0.0..=1.0)
+                                    .text("Film grain"),
+                            );
+                            ui.label("F1   Return to game");
                         });
-                    });
+                } else if hud.is_open() {
+                    hud.backpack(ctx, player);
+                } else if !captured {
+                    hud.controls(ctx);
+                } else {
+                    draw_stamina(ctx, scene, player);
+                    hud.gameplay(ctx, scene, player, door);
                 }
             }
         });
         self.input
             .handle_platform_output(window, output.platform_output);
+        // Only the small item buffer changes when dropping or collecting something.
+        if self.pickups != player.pickups {
+            self.pickups.clone_from(&player.pickups);
+            let data = pickup_mesh(&self.pickups);
+            self.pickup_buffer = (!data.is_empty()).then(|| {
+                let buffer = self.device.create_buffer_init(&util::BufferInitDescriptor {
+                    label: Some("Pickups"),
+                    contents: bytemuck::cast_slice(&data),
+                    usage: BufferUsages::VERTEX,
+                });
+                (buffer, data.len() as u32)
+            });
+        }
         let film = matches!(door_view, View::Film(..));
         let (eye, forward, buffer, count) = if let View::Film(shot, _) = door_view {
             self.gate_data.clear();
@@ -513,7 +614,7 @@ impl Renderer {
             eye: eye.to_array(),
             fog: settings.fog,
             forward: forward.to_array(),
-            lamp: settings.flashlight as u8 as f32,
+            lamp: player.inventory.light_on() as u8 as f32,
             snap: settings.snap,
             time,
             demo: self.level.demo as u8 as f32,
@@ -550,6 +651,12 @@ impl Renderer {
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..count, 0..1);
+            if !film {
+                if let Some((buffer, count)) = &self.pickup_buffer {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..*count, 0..1);
+                }
+            }
         }
         let controls = Tape {
             time,

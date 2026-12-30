@@ -1,17 +1,24 @@
 mod door;
 mod door_animation;
+mod hud;
 mod importer;
+mod inventory;
+mod items;
 mod level;
 #[path = "../Games/Massacre/mod.rs"]
 mod massacre;
 mod render;
 
-use door::{Door, Scene};
+use door::{Door, RoomItems, Scene};
 use door_animation::View;
 use kira::AudioManager;
 use level::Player;
 use render::{Renderer, Settings};
-use std::{collections::HashSet, sync::Arc, time::Instant};
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -25,14 +32,17 @@ struct Game {
     window: Arc<Window>,
     renderer: Renderer,
     player: Player,
+    hud: hud::Hud,
     settings: Settings,
     keys: HashSet<KeyCode>,
     captured: bool,
-    start: Instant,
+    scene_time: Duration,
     last: Instant,
     accumulator: f32,
     audio: Option<AudioManager>,
     doors: Vec<Door>,
+    room_items: RoomItems,
+    gate_sound: Option<kira::sound::static_sound::StaticSoundHandle>,
     transition: Option<(Door, f32)>,
     notice: Option<(String, Instant)>,
 }
@@ -56,12 +66,15 @@ impl Game {
             renderer,
             player: scene.player,
             doors: scene.doors,
+            room_items: RoomItems::default(),
+            gate_sound: None,
             transition: None,
             notice: None,
+            hud: hud::Hud::default(),
             settings: Settings::default(),
             keys: HashSet::new(),
             captured: false,
-            start: Instant::now(),
+            scene_time: Duration::ZERO,
             last: Instant::now(),
             accumulator: 0.,
             audio,
@@ -89,15 +102,14 @@ impl Game {
             .find(|door| door.in_reach(&self.player))
     }
 
-    fn use_door(&mut self) {
-        if let Some(door) = self.nearby() {
-            self.keys.clear();
-            self.accumulator = 0.;
-            self.transition = Some((door, 0.));
-            if let Some(audio) = &mut self.audio {
-                if let Err(e) = audio.play(door_animation::sound()) {
-                    eprintln!("Door audio: {e}");
-                }
+    fn use_door(&mut self, door: Door) {
+        self.keys.clear();
+        self.accumulator = 0.;
+        self.transition = Some((door, 0.));
+        if let Some(audio) = &mut self.audio {
+            match audio.play(door_animation::sound()) {
+                Ok(handle) => self.gate_sound = Some(handle),
+                Err(e) => eprintln!("Door audio: {e}"),
             }
         }
     }
@@ -107,7 +119,7 @@ impl Game {
             let time = elapsed + dt;
             // Commit the destination only when the camera is fully in the dark.
             if elapsed < door_animation::CROSSING && time >= door_animation::CROSSING {
-                match door.enter(&self.player) {
+                match door.enter(&mut self.player, &mut self.room_items) {
                     Ok(scene) => {
                         self.renderer.set_scene(&scene);
                         self.player = scene.player;
@@ -128,6 +140,7 @@ impl Game {
                 return door_animation::view(door, time);
             }
             self.transition = None;
+            self.gate_sound = None;
         }
         self.accumulator += dt;
         self.walk();
@@ -142,6 +155,9 @@ impl Game {
         let sprint =
             self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
         const DT: f32 = 1. / 60.;
+        if self.hud.is_open() {
+            self.accumulator = 0.;
+        }
         while self.accumulator >= DT {
             self.player.step(direction, sprint, DT);
             self.accumulator -= DT;
@@ -150,7 +166,13 @@ impl Game {
 
     fn redraw(&mut self, events: &ActiveEventLoop) {
         let now = Instant::now();
-        let dt = (now - self.last).as_secs_f32().min(0.1);
+        let elapsed = now - self.last;
+        let dt = if self.hud.paused() {
+            0.
+        } else {
+            self.scene_time += elapsed;
+            elapsed.as_secs_f32().min(0.1)
+        };
         self.last = now;
         let view = self.update(dt);
         if let Some((message, since)) = &self.notice {
@@ -163,11 +185,14 @@ impl Game {
         }
         match self.renderer.draw(
             &self.window,
-            &self.player,
+            &mut self.player,
+            &mut self.hud,
             &mut self.settings,
-            self.start.elapsed().as_secs_f32(),
-            self.captured,
-            view,
+            render::FrameState {
+                time: self.scene_time.as_secs_f32(),
+                captured: self.captured,
+                view,
+            },
         ) {
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                 let size = self.window.inner_size();
@@ -176,6 +201,15 @@ impl Game {
             Err(wgpu::SurfaceError::OutOfMemory) => events.exit(),
             Err(e) => eprintln!("{e}"),
             Ok(()) => {}
+        }
+        if self.hud.close_requested() {
+            if self.hud.paused() {
+                if let Some(sound) = &mut self.gate_sound {
+                    sound.resume(Default::default());
+                }
+            }
+            let restore = self.hud.close();
+            self.capture(restore);
         }
     }
 }
@@ -212,18 +246,23 @@ impl ApplicationHandler for App {
         let Some(game) = self.game.as_mut() else {
             return;
         };
-        if game.settings.editor {
+        if game.settings.editor || game.hud.is_open() {
             let _ = game.renderer.input.on_window_event(&game.window, &event);
         }
         match event {
             WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::Focused(false) => game.capture(false),
+            WindowEvent::Focused(false) => {
+                if !game.hud.paused() {
+                    game.hud.close();
+                }
+                game.capture(false);
+            }
             WindowEvent::Resized(size) => game.renderer.resize(size.width, size.height),
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
                 state: ElementState::Pressed,
                 ..
-            } if !game.settings.editor => game.capture(true),
+            } if !game.settings.editor && !game.hud.is_open() => game.capture(true),
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(key) = event.physical_key else {
                     return;
@@ -232,18 +271,51 @@ impl ApplicationHandler for App {
                     game.keys.remove(&key);
                 } else if !event.repeat {
                     match key {
-                        KeyCode::Escape => game.capture(false),
+                        _ if game.hud.paused() => {}
+                        KeyCode::Escape => {
+                            game.settings.editor = false;
+                            game.hud.pause();
+                            if let Some(sound) = &mut game.gate_sound {
+                                sound.pause(Default::default());
+                            }
+                            game.capture(false);
+                        }
                         _ if game.transition.is_some() => {}
-                        KeyCode::KeyE if game.captured => game.use_door(),
+                        KeyCode::KeyI if game.hud.is_open() => {
+                            let restore = game.hud.close();
+                            game.capture(restore);
+                        }
+                        _ if game.hud.is_open() => game.hud.menu_key(key),
+                        KeyCode::KeyI if !game.settings.editor => {
+                            game.hud.open(game.captured);
+                            game.capture(false);
+                        }
                         KeyCode::F1 => {
                             game.settings.editor = !game.settings.editor;
                             game.capture(!game.settings.editor);
                         }
-                        KeyCode::KeyF => game.settings.flashlight ^= true,
-                        _ if game.captured => {
-                            game.keys.insert(key);
+                        _ if game.settings.editor => {}
+                        KeyCode::KeyF => {
+                            if let Some(id) = game.player.inventory.flashlight() {
+                                game.hud.use_item(&mut game.player, id);
+                            }
                         }
-                        _ => {}
+                        KeyCode::KeyE if game.captured => {
+                            match (game.player.nearby(), game.nearby()) {
+                                (None, Some(door)) => game.use_door(door),
+                                _ => game.hud.collect(&mut game.player),
+                            }
+                        }
+                        KeyCode::KeyQ | KeyCode::KeyG => {
+                            game.hud.quick_action(&mut game.player, key)
+                        }
+                        _ => {
+                            if let Some(slot) = hud::slot_key(key) {
+                                game.hud.select_slot(&game.player, slot);
+                            } else if game.captured {
+                                game.keys.insert(key);
+                            }
+                        }
                     }
                 }
             }

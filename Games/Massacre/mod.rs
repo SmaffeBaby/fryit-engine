@@ -22,6 +22,27 @@ pub fn scene_path(name: &Path) -> PathBuf {
 }
 
 #[test]
+fn supplies_are_reachable_in_both_corridors() {
+    let imported =
+        crate::importer::load(Path::new("Games/Massacre/Scenes/Corridor/Corridor.gltf")).unwrap();
+    for scene in [corridor(), imported] {
+        let mut player = crate::level::Player::new(&scene).unwrap();
+        assert!(player.nearby().is_none());
+        let forward = player.forward();
+        for _ in 0..90 {
+            player.step(forward, false, 1. / 60.);
+        }
+        assert_eq!(player.collect(), Ok(crate::items::Item::EnergyDrink));
+        assert!(player.nearby().is_none());
+        let can = player.inventory.slot(1).unwrap();
+        assert_eq!(player.drop_item(can), Ok(crate::items::Item::EnergyDrink));
+        assert_eq!(player.inventory.slot(1), None);
+        assert_eq!(player.collect(), Ok(crate::items::Item::EnergyDrink));
+        assert!(player.nearby().is_none());
+    }
+}
+
+#[test]
 fn walk_imported_hall_from_nested_spawn_to_end_wall() {
     use glam::Vec3;
     let world =
