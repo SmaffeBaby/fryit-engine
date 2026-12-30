@@ -104,6 +104,15 @@ impl Player {
         })
     }
 
+    pub fn arrive(&mut self, feet: Vec3, inward: Vec3, previous: &Player) {
+        self.position = Isometry::translation(feet.x, feet.y + 0.91, feet.z);
+        self.yaw = inward.x.atan2(-inward.z);
+        self.pitch = 0.;
+        self.stamina = previous.stamina;
+        self.recovery_delay = previous.recovery_delay;
+        self.exhausted = previous.exhausted;
+    }
+
     pub fn eye(&self) -> Vec3 {
         let p = self.position.translation.vector;
         Vec3::new(p.x, p.y + 0.65, p.z)

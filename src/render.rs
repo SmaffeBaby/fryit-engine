@@ -1,5 +1,10 @@
 use crate::level::{Block, Player, PointLight, StaticMesh};
+use crate::{
+    door::{Door, Scene},
+    door_animation::{self, View},
+};
 use bytemuck::{Pod, Zeroable};
+use glam::Quat;
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
 use wgpu::{util::DeviceExt, *};
@@ -55,31 +60,52 @@ struct Vertex {
     emission: [f32; 3],
 }
 
-fn mesh(world: &hecs::World) -> Vec<Vertex> {
-    let mut vertices = Vec::new();
-    for (_, block) in world.query::<&Block>().iter() {
-        let emission = if block.color.iter().any(|&v| v > 1.) {
-            block.color
-        } else {
-            [0.; 3]
-        };
-        for (axis, u, v) in [
-            (Vec3::X, Vec3::Y, Vec3::Z),
-            (Vec3::Y, Vec3::Z, Vec3::X),
-            (Vec3::Z, Vec3::X, Vec3::Y),
-        ] {
-            for normal in [axis, -axis] {
-                for corner in [-u - v, u - v, u + v, -u - v, u + v, -u + v] {
-                    let position = block.center + block.half * (normal + corner);
-                    vertices.push(Vertex {
-                        position: position.to_array(),
-                        color: block.color,
-                        emission,
-                        normal: normal.to_array(),
-                    });
-                }
+fn box_vertices(vertices: &mut Vec<Vertex>, block: &Block, rotation: Quat) {
+    let emission = if block.color.iter().any(|&v| v > 1.) {
+        block.color
+    } else {
+        [0.; 3]
+    };
+    for (axis, u, v) in [
+        (Vec3::X, Vec3::Y, Vec3::Z),
+        (Vec3::Y, Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::X, Vec3::Y),
+    ] {
+        for normal in [axis, -axis] {
+            for corner in [-u - v, u - v, u + v, -u - v, u + v, -u + v] {
+                let position = block.center + rotation * (block.half * (normal + corner));
+                vertices.push(Vertex {
+                    position: position.to_array(),
+                    color: block.color,
+                    emission,
+                    normal: (rotation * normal).to_array(),
+                });
             }
         }
+    }
+}
+
+fn gate(vertices: &mut Vec<Vertex>, door: Door, shot: Option<door_animation::Shot>) {
+    door_animation::model(door, shot, |center, half, rotation, color| {
+        box_vertices(
+            vertices,
+            &Block {
+                center,
+                half,
+                color,
+            },
+            rotation,
+        );
+    });
+}
+
+fn mesh(world: &hecs::World, doors: &[Door]) -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    for (_, block) in world.query::<&Block>().iter() {
+        box_vertices(&mut vertices, block, Quat::IDENTITY);
+    }
+    for &door in doors {
+        gate(&mut vertices, door, None);
     }
     for (_, part) in world.query::<&StaticMesh>().iter() {
         for &face in &part.triangles {
@@ -146,16 +172,51 @@ impl Default for Settings {
     }
 }
 
+struct Level {
+    vertices: Buffer,
+    count: u32,
+    demo: bool,
+    lights: Vec<[[f32; 4]; 2]>,
+}
+
+impl Level {
+    fn new(device: &Device, scene: &Scene) -> Self {
+        let world = &scene.world;
+        let data = mesh(world, &scene.doors);
+        let vertices = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Level"),
+            contents: bytemuck::cast_slice(&data),
+            usage: BufferUsages::VERTEX,
+        });
+        let lights = world
+            .query::<&PointLight>()
+            .iter()
+            .take(16)
+            .map(|(_, light)| {
+                let position = light.position.extend(light.range.unwrap_or(0.));
+                let radiance = Vec3::from(light.color) * light.intensity;
+                [position.to_array(), radiance.extend(0.).to_array()]
+            })
+            .collect();
+
+        Self {
+            vertices,
+            count: data.len() as u32,
+            lights,
+            demo: world.query::<&StaticMesh>().iter().next().is_none(),
+        }
+    }
+}
+
 pub struct Renderer {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
-    vertices: Buffer,
-    count: u32,
-    demo: bool,
-    lights: Vec<[[f32; 4]; 2]>,
+    level: Level,
+    gate_data: Vec<Vertex>,
+    gate_buffer: Option<Buffer>,
     camera: Buffer,
     bindings: BindGroup,
     tape: Buffer,
@@ -172,7 +233,7 @@ pub struct Renderer {
 impl Renderer {
     pub async fn new(
         window: Arc<Window>,
-        world: &hecs::World,
+        scene: &Scene,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let instance = Instance::default();
         let surface = instance.create_surface(window.clone())?;
@@ -252,12 +313,7 @@ impl Renderer {
                 bias: Default::default(),
             }),
         });
-        let data = mesh(world);
-        let vertices = device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("Level"),
-            contents: bytemuck::cast_slice(&data),
-            usage: BufferUsages::VERTEX,
-        });
+        let level = Level::new(&device, scene);
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("Camera"),
             size: size_of::<Camera>() as u64,
@@ -334,27 +390,16 @@ impl Renderer {
             None,
             None,
         );
-        let lights = world
-            .query::<&PointLight>()
-            .iter()
-            .take(16)
-            .map(|(_, light)| {
-                let position = light.position.extend(light.range.unwrap_or(0.));
-                let radiance = Vec3::from(light.color) * light.intensity;
-                [position.to_array(), radiance.extend(0.).to_array()]
-            })
-            .collect();
         Ok(Self {
             surface,
             config,
             device,
             queue,
             pipeline,
-            vertices,
-            count: data.len() as u32,
-            demo: world.query::<&Block>().iter().next().is_some(),
+            level,
+            gate_data: Vec::new(),
+            gate_buffer: None,
             camera,
-            lights,
             bindings,
             tape,
             tape_pipeline,
@@ -366,6 +411,10 @@ impl Renderer {
             image,
             input,
         })
+    }
+
+    pub fn set_scene(&mut self, scene: &Scene) {
+        self.level = Level::new(&self.device, scene);
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -383,7 +432,9 @@ impl Renderer {
         settings: &mut Settings,
         time: f32,
         captured: bool,
+        view: View,
     ) -> Result<(), SurfaceError> {
+        let door_view = view;
         let frame = self.surface.get_current_texture()?;
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -395,7 +446,9 @@ impl Renderer {
             let scene = egui::Rect::from_center_size(screen.center(), size * scale);
             ctx.layer_painter(egui::LayerId::background()).image(self.image, scene,
                 egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
-            if settings.editor {
+            if let View::Fade(black) | View::Film(_,black) = door_view {
+                ctx.layer_painter(egui::LayerId::background()).rect_filled(screen,0.,egui::Color32::from_black_alpha((black*255.) as u8));
+            } else if settings.editor {
                 egui::Window::new("Fryit / Scene").resizable(false).show(ctx,|ui|{
                     ui.label(format!("Camera  {:.2?}",player.eye().to_array()));
                     ui.checkbox(&mut settings.flashlight,"Flashlight");
@@ -407,16 +460,53 @@ impl Renderer {
                 });
             } else if !captured {
                 egui::Area::new("controls".into()).anchor(egui::Align2::CENTER_BOTTOM,[0.,-16.]).show(ctx,|ui|{
-                    egui::Frame::popup(ui.style()).show(ui,|ui|{ui.label("Click to look    WASD   Move    Shift   Sprint    F   Light    F1   Editor    Esc   Cursor");});
+                    egui::Frame::popup(ui.style()).show(ui,|ui|{ui.label("Click to look    WASD   Move    Shift   Sprint    E   Door    F   Light    F1   Editor    Esc   Cursor");});
                 });
             } else {
                 draw_stamina(ctx, scene, player);
+                if let View::Play(Some(door))=door_view {
+                    egui::Area::new("use_gate".into()).anchor(egui::Align2::CENTER_CENTER,[0.,scene.height()*0.22]).show(ctx,|ui|{
+                        egui::Frame::popup(ui.style()).show(ui,|ui|{
+                            ui.horizontal(|ui|{
+                                ui.label(egui::RichText::new("[ E ]").strong().color(egui::Color32::from_rgb(240,185,104)));
+                                ui.label(format!("Открыть  ·  {}",door.to.name()));
+                            });
+                        });
+                    });
+                }
             }
         });
         self.input
             .handle_platform_output(window, output.platform_output);
-        let eye = player.eye();
-        let forward = player.forward() * player.pitch.cos() + Vec3::Y * player.pitch.sin();
+        let film = matches!(door_view, View::Film(..));
+        let (eye, forward, buffer, count) = if let View::Film(shot, _) = door_view {
+            self.gate_data.clear();
+            gate(&mut self.gate_data, shot.door, Some(shot));
+            let bytes = bytemuck::cast_slice(&self.gate_data);
+            // Gate topology is constant throughout the shot.
+            let buffer = self.gate_buffer.get_or_insert_with(|| {
+                self.device.create_buffer(&BufferDescriptor {
+                    label: Some("Moving gate"),
+                    size: bytes.len() as u64,
+                    usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
+            self.queue.write_buffer(buffer, 0, bytes);
+            (
+                shot.eye,
+                shot.forward,
+                &*buffer,
+                self.gate_data.len() as u32,
+            )
+        } else {
+            (
+                player.eye(),
+                player.forward() * player.pitch.cos() + Vec3::Y * player.pitch.sin(),
+                &self.level.vertices,
+                self.level.count,
+            )
+        };
         let proj = Mat4::perspective_rh(1.25, WIDTH as f32 / HEIGHT as f32, 0.05, 60.);
         let mut camera = Camera {
             view_proj: (proj * Mat4::look_to_rh(eye, forward, Vec3::Y)).to_cols_array_2d(),
@@ -426,11 +516,21 @@ impl Renderer {
             lamp: settings.flashlight as u8 as f32,
             snap: settings.snap,
             time,
-            demo: self.demo as u8 as f32,
-            light_count: self.lights.len() as u32,
+            demo: self.level.demo as u8 as f32,
+            light_count: self.level.lights.len() as u32,
             lights: [[[0.; 4]; 2]; 16],
         };
-        camera.lights[..self.lights.len()].copy_from_slice(&self.lights);
+        camera.lights[..self.level.lights.len()].copy_from_slice(&self.level.lights);
+        if film {
+            camera.fog = 0.;
+            camera.demo = 0.;
+            camera.snap = 0.;
+            camera.lamp = 0.46;
+            camera.light_count = 3;
+            camera.lights[0] = [[-1.3, 2.4, 1.2, 0.], [6100., 4200., 2450., 0.]];
+            camera.lights[1] = [[1.6, 1.6, -0.75, 0.], [850., 2500., 3100., 0.]];
+            camera.lights[2] = [[0., 2.46, 0.39, 0.], [1900., 160., 38., 0.]];
+        }
         self.queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));
         {
@@ -448,8 +548,8 @@ impl Renderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bindings, &[]);
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
-            pass.draw(0..self.count, 0..1);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..count, 0..1);
         }
         let controls = Tape {
             time,

@@ -1,0 +1,160 @@
+use crate::{
+    importer,
+    level::{Block, Player},
+    massacre,
+};
+use glam::Vec3;
+use std::{error::Error, path::Path};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Area {
+    ServiceCorridor,
+    Basement,
+    Corridor,
+}
+
+impl Area {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ServiceCorridor => "ServiceCorridor",
+            Self::Basement => "Basement",
+            Self::Corridor => "Corridor",
+        }
+    }
+
+    pub fn doors(self) -> [Door; 2] {
+        use Area::*;
+        let (x, y, near, far, previous, next) = match self {
+            ServiceCorridor => (0., 0., 5.86, -17.86, Corridor, Basement),
+            Basement => (0., 0., 3.135, -11.52, ServiceCorridor, Corridor),
+            Corridor => (2., 1., 5.75, -9.69, Basement, ServiceCorridor),
+        };
+        [
+            Door {
+                from: self,
+                to: previous,
+                feet: Vec3::new(x, y, near),
+                inward: Vec3::NEG_Z,
+            },
+            Door {
+                from: self,
+                to: next,
+                feet: Vec3::new(x, y, far),
+                inward: Vec3::Z,
+            },
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Door {
+    pub from: Area,
+    pub to: Area,
+    pub feet: Vec3,
+    pub inward: Vec3,
+}
+
+impl Door {
+    pub fn in_reach(self, player: &Player) -> bool {
+        let offset = player.eye() - self.feet;
+        let depth = offset.dot(self.inward);
+        let aim = player.forward() * player.pitch.cos() + Vec3::Y * player.pitch.sin();
+        let facing = -aim.dot(self.inward);
+        if !(0. ..=2.).contains(&depth) || facing < 0.53 || offset.x.abs() > 1.15 {
+            return false;
+        }
+        let hit = offset + aim * (depth / facing);
+        hit.x.abs() < 0.86 && (0. ..=2.3).contains(&hit.y)
+    }
+
+    pub fn enter(self, player: &Player) -> Result<Scene, Box<dyn Error>> {
+        let mut scene = Scene::load(Some(Path::new(self.to.name())))?;
+        let exit = scene
+            .doors
+            .iter()
+            .find(|other| other.to == self.from)
+            .ok_or("Missing return door")?;
+        scene
+            .player
+            .arrive(exit.feet + exit.inward * 1.4, exit.inward, player);
+        Ok(scene)
+    }
+}
+
+pub struct Scene {
+    pub world: hecs::World,
+    pub player: Player,
+    pub doors: Vec<Door>,
+}
+
+impl Scene {
+    pub fn load(path: Option<&Path>) -> Result<Self, Box<dyn Error>> {
+        let (mut world, area) = match path {
+            None => (massacre::corridor(), Some(Area::ServiceCorridor)),
+            Some(path) if path == Path::new("ServiceCorridor") => {
+                (massacre::corridor(), Some(Area::ServiceCorridor))
+            }
+            Some(path) => {
+                let path = massacre::scene_path(path);
+                let world =
+                    importer::load(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                // Only attach fixed entrances to the shipped levels.
+                let absolute = path.canonicalize()?;
+                let area = [Area::Basement, Area::Corridor].into_iter().find(|a| {
+                    let known = massacre::scene_path(Path::new(a.name()));
+                    known.canonicalize().is_ok_and(|p| p == absolute)
+                });
+                (world, area)
+            }
+        };
+        let doors = area.map(|area| area.doors().to_vec()).unwrap_or_default();
+        for door in &doors {
+            // Solid backing behind the detailed leaves, including scenes with collision proxies.
+            world.spawn((Block {
+                center: door.feet + Vec3::Y * 1.1 - door.inward * 0.02,
+                half: Vec3::new(0.91, 1.1, 0.06),
+                color: [0.038, 0.035, 0.033],
+            },));
+        }
+        let player = Player::new(&world)?;
+        Ok(Self {
+            world,
+            player,
+            doors,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn walk_to_every_exit_and_back() {
+        for area in [Area::ServiceCorridor, Area::Basement, Area::Corridor] {
+            for door in area.doors() {
+                let source = Scene::load(Some(Path::new(area.name()))).unwrap();
+                let player = &source.player;
+                let exit = door.to.doors().into_iter().find(|d| d.to == area).unwrap();
+                let mut next = door.enter(player).unwrap();
+                assert!(next.player.forward().abs_diff_eq(exit.inward, 0.001));
+                assert!(!exit.in_reach(&next.player));
+                next.player.yaw += std::f32::consts::PI;
+                assert!(exit.in_reach(&next.player));
+                for _ in 0..35 {
+                    next.player.step(-exit.inward, false, 1. / 60.);
+                }
+                assert!(
+                    exit.in_reach(&next.player),
+                    "{exit:?} {:?}",
+                    next.player.eye()
+                );
+                let back = exit.enter(&next.player).unwrap();
+                assert!(back.player.forward().abs_diff_eq(door.inward, 0.001));
+                assert!(back
+                    .player
+                    .eye()
+                    .abs_diff_eq(door.feet + door.inward * 1.4 + Vec3::Y * 1.56, 0.01));
+            }
+        }
+    }
+}
