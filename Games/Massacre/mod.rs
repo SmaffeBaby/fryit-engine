@@ -30,7 +30,7 @@ fn walk_imported_hall_from_nested_spawn_to_end_wall() {
     assert!(player.eye().abs_diff_eq(Vec3::new(2., 2.56, 4.), 0.001));
     let forward = player.forward();
     for _ in 0..320 {
-        player.step(forward, 1. / 60.);
+        player.step(forward, false, 1. / 60.);
     }
     let eye = player.eye();
     assert!((2.5..2.6).contains(&eye.y), "{eye:?}");

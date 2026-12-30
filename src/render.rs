@@ -8,6 +8,38 @@ use winit::window::Window;
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
 
+fn draw_stamina(ctx: &egui::Context, scene: egui::Rect, player: &Player) {
+    use egui::{vec2, Color32, LayerId, Rect};
+
+    let stamina = player.stamina();
+    let fade = ctx.animate_bool_with_time(egui::Id::new("stamina"), stamina < 1., 0.3);
+    if fade == 0. {
+        return;
+    }
+
+    let mut hud = ctx.layer_painter(LayerId::background());
+    hud.set_opacity(fade);
+    let pixel = (scene.width() / WIDTH as f32).clamp(1., 3.);
+    let origin = scene.left_bottom() + vec2(8., -10.) * pixel;
+    let (ink, track) = if player.exhausted() {
+        (Color32::from_rgb(186, 98, 68), Color32::from_rgba_unmultiplied(100, 46, 32, 180))
+    } else {
+        (Color32::from_rgb(139, 158, 143), Color32::from_black_alpha(120))
+    };
+    const SEGMENTS: usize = 12;
+    for i in 0..SEGMENTS {
+        let start = origin + vec2(i as f32 * 4., 0.) * pixel;
+        let slot = Rect::from_min_size(start, vec2(3., 2.) * pixel);
+        hud.rect_filled(slot, 0., track);
+        let fill = (stamina * SEGMENTS as f32 - i as f32).clamp(0., 1.);
+        if fill > 0. {
+            let width = (fill * 3.).ceil() * pixel;
+            let bar = Rect::from_min_size(start, vec2(width, slot.height()));
+            hud.rect_filled(bar, 0., ink);
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Vertex {
@@ -260,8 +292,8 @@ impl Renderer {
             let screen = ctx.screen_rect();
             let size = egui::vec2(WIDTH as f32,HEIGHT as f32);
             let scale = (screen.size()/size).min_elem();
-            ctx.layer_painter(egui::LayerId::background()).image(self.image,
-                egui::Rect::from_center_size(screen.center(),size*scale),
+            let scene = egui::Rect::from_center_size(screen.center(), size * scale);
+            ctx.layer_painter(egui::LayerId::background()).image(self.image, scene,
                 egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
             if settings.editor {
                 egui::Window::new("Fryit / Scene").resizable(false).show(ctx,|ui|{
@@ -273,8 +305,10 @@ impl Renderer {
                 });
             } else if !captured {
                 egui::Area::new("controls".into()).anchor(egui::Align2::CENTER_BOTTOM,[0.,-16.]).show(ctx,|ui|{
-                    egui::Frame::popup(ui.style()).show(ui,|ui|{ui.label("Click to look    WASD   Move    F   Light    F1   Editor    Esc   Cursor");});
+                    egui::Frame::popup(ui.style()).show(ui,|ui|{ui.label("Click to look    WASD   Move    Shift   Sprint    F   Light    F1   Editor    Esc   Cursor");});
                 });
+            } else {
+                draw_stamina(ctx, scene, player);
             }
         });
         self.input
