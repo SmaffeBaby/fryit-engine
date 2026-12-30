@@ -1,7 +1,10 @@
+mod importer;
 mod level;
+#[path = "../Games/Massacre/mod.rs"]
+mod massacre;
 mod render;
 
-use kira::{sound::static_sound::StaticSoundData, AudioManager, Frame};
+use kira::AudioManager;
 use level::Player;
 use render::{Renderer, Settings};
 use std::{collections::HashSet, sync::Arc, time::Instant};
@@ -13,27 +16,6 @@ use winit::{
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
 };
-
-fn ventilation() -> Option<AudioManager> {
-    let mut manager = AudioManager::new(Default::default()).ok()?;
-    let mut seed = 1u32;
-    let mut air = 0.;
-    let frames = (0..48000)
-        .map(|_| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            air = air * 0.97 + (seed as f32 / u32::MAX as f32 - 0.5) * 0.009;
-            Frame::from_mono(air)
-        })
-        .collect();
-    let sound = StaticSoundData {
-        sample_rate: 24000,
-        frames,
-        settings: Default::default(),
-        slice: None,
-    };
-    manager.play(sound.loop_region(..)).ok()?;
-    Some(manager)
-}
 
 struct Game {
     window: Arc<Window>,
@@ -49,24 +31,27 @@ struct Game {
 }
 
 impl Game {
-    fn new(events: &ActiveEventLoop) -> Result<Self, Box<dyn std::error::Error>> {
+    fn new(
+        events: &ActiveEventLoop,
+        world: hecs::World,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let player = Player::new(&world)?;
         let window = Arc::new(
             events.create_window(
                 Window::default_attributes()
-                    .with_title("Fryit Engine / Service Corridor")
+                    .with_title("Fryit Engine / Massacre")
                     .with_inner_size(LogicalSize::new(960, 720)),
             )?,
         );
-        let world = level::corridor();
         let renderer = pollster::block_on(Renderer::new(window.clone(), &world))?;
-        let audio = ventilation();
+        let audio = massacre::ventilation();
         if audio.is_none() {
             eprintln!("Audio unavailable");
         }
         Ok(Self {
             window,
             renderer,
-            player: Player::new(&world),
+            player,
             settings: Settings::default(),
             keys: HashSet::new(),
             captured: false,
@@ -122,17 +107,27 @@ impl Game {
     }
 }
 
-#[derive(Default)]
-struct App(Option<Game>);
+struct App {
+    world: Option<hecs::World>,
+    game: Option<Game>,
+    error: Option<Box<dyn std::error::Error>>,
+}
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        self.0
-            .get_or_insert_with(|| Game::new(events).expect("Cannot start Fryit"));
+        if let Some(world) = self.world.take() {
+            match Game::new(events, world) {
+                Ok(game) => self.game = Some(game),
+                Err(error) => {
+                    self.error = Some(error);
+                    events.exit();
+                }
+            }
+        }
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
-        if let (Some(game), DeviceEvent::MouseMotion { delta: (x, y) }) = (&mut self.0, event) {
+        if let (Some(game), DeviceEvent::MouseMotion { delta: (x, y) }) = (&mut self.game, event) {
             if game.captured {
                 game.player.yaw += x as f32 * 0.0025;
                 game.player.pitch = (game.player.pitch - y as f32 * 0.0025).clamp(-1.5, 1.5);
@@ -141,7 +136,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(game) = self.0.as_mut() else { return };
+        let Some(game) = self.game.as_mut() else {
+            return;
+        };
         if game.settings.editor {
             let _ = game.renderer.input.on_window_event(&game.window, &event);
         }
@@ -181,12 +178,30 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some(game) = &self.0 {
+        if let Some(game) = &self.game {
             game.window.request_redraw();
         }
     }
 }
 
-fn main() -> Result<(), winit::error::EventLoopError> {
-    EventLoop::new()?.run_app(&mut App::default())
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let path = args.next();
+    if args.next().is_some() {
+        return Err("Usage: cargo run -- [name | scene.glb | scene.gltf]".into());
+    }
+    let world = match path {
+        Some(path) => {
+            let path = massacre::scene_path(std::path::Path::new(&path));
+            importer::load(&path).map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        None => massacre::corridor(),
+    };
+    let mut app = App {
+        world: Some(world),
+        game: None,
+        error: None,
+    };
+    EventLoop::new()?.run_app(&mut app)?;
+    app.error.map_or(Ok(()), Err)
 }

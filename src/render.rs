@@ -1,4 +1,4 @@
-use crate::level::{Block, Player};
+use crate::level::{Block, Player, StaticMesh};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
@@ -36,6 +36,21 @@ fn mesh(world: &hecs::World) -> Vec<Vertex> {
             }
         }
     }
+    for (_, part) in world.query::<&StaticMesh>().iter() {
+        for &face in &part.triangles {
+            let [a, b, c] = face.map(|i| part.positions[i as usize]);
+            let flat = (b - a).cross(c - a).normalize_or_zero();
+            for index in face {
+                let i = index as usize;
+                let normal = part.normals.get(i).copied().unwrap_or(flat);
+                vertices.push(Vertex {
+                    position: part.positions[i].to_array(),
+                    color: part.color,
+                    normal: normal.to_array(),
+                });
+            }
+        }
+    }
     vertices
 }
 
@@ -49,7 +64,8 @@ struct Camera {
     lamp: f32,
     snap: f32,
     time: f32,
-    padding: [f32; 2],
+    demo: f32,
+    padding: f32,
 }
 
 pub struct Settings {
@@ -78,6 +94,7 @@ pub struct Renderer {
     pipeline: RenderPipeline,
     vertices: Buffer,
     count: u32,
+    demo: bool,
     camera: Buffer,
     bindings: BindGroup,
     color: TextureView,
@@ -208,6 +225,7 @@ impl Renderer {
             pipeline,
             vertices,
             count: data.len() as u32,
+            demo: world.query::<&Block>().iter().next().is_some(),
             camera,
             bindings,
             color,
@@ -272,7 +290,8 @@ impl Renderer {
             lamp: settings.flashlight as u8 as f32,
             snap: settings.snap,
             time,
-            padding: [0.; 2],
+            demo: self.demo as u8 as f32,
+            padding: 0.,
         };
         self.queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));

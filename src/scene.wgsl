@@ -6,6 +6,7 @@ struct Camera {
     lamp: f32,
     snap: f32,
     time: f32,
+    demo: f32,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -48,12 +49,12 @@ fn fs(v: Vertex) -> @location(0) vec4<f32> {
     let red = vec3(0.,2.5,-17.4)-p;
     let stain = noise(floor(p*32.))*0.24 + noise(floor(p*4.))*0.14;
     var material = v.albedo * (1.-stain);
-    if p.y < 0.001 && v.normal.y > 0.9 {
+    if camera.demo > 0. && p.y < 0.001 && v.normal.y > 0.9 {
         let cell = fract(p.xz*1.6);
         if min(cell.x, cell.y)<0.04 { material *= 0.45; }
     }
-    let lighting = vec3(0.15,0.18,0.21) + vec3(0.62,0.85,0.72)*strip
-        + vec3(1.25,1.12,0.86)*torch + vec3(3.2,0.09,0.02)/(1.+dot(red,red));
+    let corridor = vec3(0.62,0.85,0.72)*strip + vec3(3.2,0.09,0.02)/(1.+dot(red,red));
+    let lighting = vec3(0.15,0.18,0.21) + vec3(1.25,1.12,0.86)*torch + camera.demo*corridor;
     let emission = select(vec3(0.),v.albedo,any(v.albedo>vec3(1.)));
     let color = mix(material*lighting + emission, vec3(0.034,0.046,0.055),1.-exp(-d*camera.fog));
     let grain = noise(vec3(v.clip.xy,0.)) - 0.5;
