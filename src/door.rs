@@ -21,17 +21,39 @@ pub struct Door {
 // An empty saved list means all supplies in that room were taken.
 pub type RoomItems = HashMap<usize, Vec<Pickup>>;
 
+#[derive(Clone, Copy)]
+pub enum Interaction {
+    Pickup(usize),
+    Door(Door),
+}
+
+impl Interaction {
+    pub fn target(player: &Player, doors: &[Door]) -> Option<Self> {
+        if let Some(id) = player.nearby() {
+            return Some(Self::Pickup(id));
+        }
+        doors
+            .iter()
+            .copied()
+            .find(|door| door.in_reach(player))
+            .map(Self::Door)
+    }
+}
+
 impl Door {
     pub fn in_reach(self, player: &Player) -> bool {
         let offset = player.eye() - self.feet;
         let depth = offset.dot(self.inward);
-        let aim = player.forward() * player.pitch.cos() + Vec3::Y * player.pitch.sin();
+        let aim = player.aim();
         let facing = -aim.dot(self.inward);
         if !(0. ..=2.).contains(&depth) || facing < 0.53 || offset.x.abs() > 1.15 {
             return false;
         }
-        let hit = offset + aim * (depth / facing);
-        hit.x.abs() < 0.86 && (0. ..=2.3).contains(&hit.y)
+        let distance = depth / facing;
+        let hit = offset + aim * distance;
+        // Stop just short of the door's own solid backing.
+        let front = player.eye() + aim * ((depth - 0.14).max(0.) / facing);
+        hit.x.abs() < 0.86 && (0. ..=2.3).contains(&hit.y) && player.clear_path(player.eye(), front)
     }
 
     pub fn enter(
@@ -182,6 +204,50 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_blocks_door_interaction() {
+        let door = fixture().doors(0)[1];
+        let mut world = hecs::World::new();
+        world.spawn((crate::level::Spawn {
+            feet: door.feet + door.inward * 1.5,
+            yaw: 0.,
+        },));
+        world.spawn((Block {
+            center: door.feet + Vec3::Y + door.inward * 0.8,
+            half: Vec3::new(1., 1., 0.1),
+            color: [0.; 3],
+        },));
+        let player = Player::new(&world).unwrap();
+        assert!(Interaction::target(&player, &[door]).is_none());
+    }
+
+    #[test]
+    fn looking_at_a_door_or_a_dropped_item_selects_the_matching_action() {
+        use crate::items::Item;
+        let mut scene = Scene::load(&fixture(), None).unwrap();
+        let player = &mut scene.player;
+        player.yaw = std::f32::consts::PI;
+        player.drop_item(0).unwrap();
+        while player.inventory.insert(Item::EnergyDrink) {}
+        assert!(matches!(
+            Interaction::target(player, &scene.doors),
+            Some(Interaction::Door(_))
+        ));
+        let id = player.look_at_closest_pickup();
+        assert!(
+            matches!(Interaction::target(player, &scene.doors), Some(Interaction::Pickup(index)) if index == id)
+        );
+        // A full backpack must not report a pickup to the story system.
+        let mut hud = crate::hud::Hud::default();
+        assert_eq!(hud.collect(player, id), None);
+        assert_eq!(player.nearby(), Some(id));
+        player.pitch = 0.;
+        assert!(matches!(
+            Interaction::target(player, &scene.doors),
+            Some(Interaction::Door(_))
+        ));
+    }
+
+    #[test]
     fn backpack_travels_but_dropped_items_stay_in_their_room() {
         use crate::items::Item;
 
@@ -193,7 +259,8 @@ mod tests {
             start.step(forward, false, 1. / 60.);
         }
         let count = start.pickups.len();
-        assert_eq!(start.collect(), Ok(Item::EnergyDrink));
+        let id = start.look_at_closest_pickup();
+        assert_eq!(start.collect(id), Ok(Item::EnergyDrink));
         let can = start.inventory.slot(1).unwrap();
         start.inventory.bind(can, 4);
         start
@@ -205,7 +272,8 @@ mod tests {
         assert!(!basement.inventory.light_on());
         let lamp = basement.inventory.flashlight().unwrap();
         basement.drop_item(lamp).unwrap();
-        let dropped = basement.pickups[basement.nearby().unwrap()];
+        let id = basement.look_at_closest_pickup();
+        let dropped = basement.pickups[id];
         let exit = project.doors(1)[0];
         let mut back = exit
             .enter(&project, &mut basement, &mut rooms)
@@ -216,7 +284,8 @@ mod tests {
         assert_eq!(back.inventory.slot(4), Some(0));
         let mut again = door.enter(&project, &mut back, &mut rooms).unwrap().player;
         assert!(again.pickups.contains(&dropped));
-        assert_eq!(again.collect(), Ok(Item::Flashlight { on: false }));
+        let id = again.look_at_closest_pickup();
+        assert_eq!(again.collect(id), Ok(Item::Flashlight { on: false }));
         assert!(!again.inventory.light_on());
     }
 

@@ -32,12 +32,14 @@ fn supplies_are_reachable_in_both_corridors() {
         for _ in 0..90 {
             player.step(forward, false, 1. / 60.);
         }
-        assert_eq!(player.collect(), Ok(crate::items::Item::EnergyDrink));
+        let id = player.look_at_closest_pickup();
+        assert_eq!(player.collect(id), Ok(crate::items::Item::EnergyDrink));
         assert!(player.nearby().is_none());
         let can = player.inventory.slot(1).unwrap();
         assert_eq!(player.drop_item(can), Ok(crate::items::Item::EnergyDrink));
         assert_eq!(player.inventory.slot(1), None);
-        assert_eq!(player.collect(), Ok(crate::items::Item::EnergyDrink));
+        let id = player.look_at_closest_pickup();
+        assert_eq!(player.collect(id), Ok(crate::items::Item::EnergyDrink));
         assert!(player.nearby().is_none());
     }
 }

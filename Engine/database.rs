@@ -356,7 +356,12 @@ mod tests {
             assert_eq!(saved.doors(0).len(), 1);
             let mut player = crate::door::Scene::load(&saved, None)?.player;
             assert!(player.inventory.flashlight().is_none());
-            assert_eq!(player.collect(), Ok(Item::Flashlight { on: false }));
+            let id = player.look_at_closest_pickup();
+            let mut hud = crate::hud::Hud::default();
+            assert_eq!(
+                hud.collect(&mut player, id),
+                Some(Item::Flashlight { on: false })
+            );
             let mut stage = saved.first;
             saved.advance(&mut stage, 0, Action::Lamp);
             assert_eq!(stage, 0);

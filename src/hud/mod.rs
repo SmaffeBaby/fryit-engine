@@ -82,8 +82,8 @@ impl Hud {
         self.notice = Some((text.into(), Instant::now() + Duration::from_millis(1500)));
     }
 
-    pub fn collect(&mut self, player: &mut Player) -> Option<Item> {
-        match player.collect() {
+    pub fn collect(&mut self, player: &mut Player, id: usize) -> Option<Item> {
+        match player.collect(id) {
             Ok(item) => {
                 self.notify(format!("В рюкзаке  +  {}", item.name()));
                 Some(item)
@@ -117,7 +117,7 @@ impl Hud {
         match player.drop_item(id) {
             Ok(item) => {
                 self.clear_empty_selection(player);
-                self.notify(format!("На полу  /  {}    [E] Подобрать", item.name()));
+                self.notify(format!("На полу  /  {}    Посмотри вниз", item.name()));
             }
             Err(message) => self.notify(message),
         }
@@ -131,18 +131,26 @@ impl Hud {
         }
     }
 
-    pub fn quick_action(&mut self, player: &mut Player, key: KeyCode) {
+    fn selected_item(&mut self, player: &Player) -> Option<usize> {
         let Some(id) = self
             .selected_slot
             .and_then(|slot| player.inventory.slot(slot))
         else {
             self.notify("Выбери предмет   /   1–5");
-            return;
+            return None;
         };
-        match key {
-            KeyCode::KeyG => self.drop_item(player, id),
-            KeyCode::KeyQ => self.use_item(player, id),
-            _ => {}
+        Some(id)
+    }
+
+    pub fn use_selected(&mut self, player: &mut Player) {
+        if let Some(id) = self.selected_item(player) {
+            self.use_item(player, id);
+        }
+    }
+
+    pub fn drop_selected(&mut self, player: &mut Player) {
+        if let Some(id) = self.selected_item(player) {
+            self.drop_item(player, id);
         }
     }
 
@@ -152,12 +160,17 @@ impl Hud {
         banner(
             &painter,
             center - vec2(0., 58.),
-            "ЛКМ  Осмотр    WASD  Ходьба    Shift  Бег    I  Рюкзак    Esc  Пауза    F11  Полный экран",
+            "WASD  Ходьба    Shift  Бег    Ctrl  Присед    Q/E  Выглянуть",
         );
         banner(
             &painter,
             center - vec2(0., 28.),
-            "E  Предмет / дверь    1–5  Выбрать    Q  Использовать    G  Выбросить    F  Фонарь",
+            "F  Подобрать / открыть    1–5  Выбрать    ЛКМ  Использовать    G  Выбросить    T  Фонарь",
+        );
+        banner(
+            &painter,
+            center - vec2(0., 88.),
+            "ЛКМ  Захват мыши    I  Рюкзак    Esc  Пауза    F11  Полный экран    R  Действие",
         );
     }
 
@@ -185,7 +198,14 @@ impl Hud {
         }
     }
 
-    pub fn gameplay(&self, ctx: &Context, scene: Rect, player: &Player, door: Option<&str>) {
+    pub fn gameplay(
+        &self,
+        ctx: &Context,
+        scene: Rect,
+        player: &Player,
+        target: Option<crate::door::Interaction>,
+        project: &crate::engine::Project,
+    ) {
         let hud = ctx.layer_painter(LayerId::background());
         let size = (scene.width() / 20.).clamp(24., 44.);
         let center = scene.center_bottom() - vec2(0., size * 0.9);
@@ -235,28 +255,41 @@ impl Hud {
             scene.right_bottom() - vec2(22., 22.),
             Align2::RIGHT_BOTTOM,
             if self.selected_slot.is_some() && scene.width() >= 540. {
-                "[Q] Использовать\n[G] Выбросить\n[I] Рюкзак"
+                "[ЛКМ] Использовать\n[G] Выбросить\n[I] Рюкзак"
             } else {
                 "[I]  Рюкзак"
             },
             FontId::monospace(12.),
             MUTED,
         );
+        if player.crouched() {
+            hud.text(
+                scene.left_bottom() + vec2(22., -43.),
+                Align2::LEFT_BOTTOM,
+                "ПРИСЕД",
+                FontId::monospace(12.),
+                MUTED,
+            );
+        }
+        hud.rect_filled(
+            Rect::from_center_size(scene.center(), vec2(2., 2.)),
+            0.,
+            PAPER,
+        );
         if let Some(message) = self.message() {
             banner(&hud, center - vec2(0., size), message);
-        } else if let Some(id) = player.nearby() {
-            let item = player.pickups[id].item;
-            banner(
-                &hud,
-                scene.center() + vec2(0., 47.),
-                &format!("[E]  Подобрать   {}", item.name()),
-            );
-        } else if let Some(door) = door {
-            banner(
-                &hud,
-                scene.center() + vec2(0., 47.),
-                &format!("[E]  Открыть  ·  {}", door),
-            );
+        }
+        if let Some(target) = target {
+            use crate::door::Interaction;
+            let hint = match target {
+                Interaction::Pickup(id) => {
+                    format!("[F]  Подобрать   {}", player.pickups[id].item.name())
+                }
+                Interaction::Door(door) => {
+                    format!("[F]  Открыть  ·  {}", project.rooms[door.to].name)
+                }
+            };
+            banner(&hud, scene.center() + vec2(0., 47.), &hint);
         }
     }
 }
@@ -268,20 +301,22 @@ fn selected_slot_drops_only_its_item_and_does_not_consume_it() {
     player.inventory.insert(Item::EnergyDrink);
     hud.select_slot(&player, slot_key(KeyCode::Digit1).unwrap());
     assert!(player.inventory.light_on());
-    hud.quick_action(&mut player, KeyCode::KeyG);
+    hud.drop_selected(&mut player);
     assert!(player.inventory.flashlight().is_none());
     assert_eq!(player.inventory.slot(1), Some(0));
     assert!(hud.selected_slot.is_none());
-    hud.collect(&mut player);
+    let id = player.look_at_closest_pickup();
+    hud.collect(&mut player, id);
     assert!(player.inventory.light_on());
 
     hud.select_slot(&player, slot_key(KeyCode::Digit2).unwrap());
     hud.select_slot(&player, slot_key(KeyCode::Digit5).unwrap());
-    hud.quick_action(&mut player, KeyCode::KeyG);
+    hud.drop_selected(&mut player);
     assert!(player.nearby().is_none());
     hud.select_slot(&player, slot_key(KeyCode::Digit2).unwrap());
-    hud.quick_action(&mut player, KeyCode::KeyG);
-    assert_eq!(player.collect(), Ok(Item::EnergyDrink));
+    hud.drop_selected(&mut player);
+    let id = player.look_at_closest_pickup();
+    assert_eq!(player.collect(id), Ok(Item::EnergyDrink));
 }
 
 #[test]
@@ -353,7 +388,8 @@ fn drop_last_item_close_empty_backpack_and_collect_again() {
     click(pos2(720., 54.), &mut player);
     assert_eq!(hud.take_action(), Some(PauseAction::Resume));
     assert!(hud.close());
-    hud.collect(&mut player);
+    let id = player.look_at_closest_pickup();
+    hud.collect(&mut player, id);
     assert!(player.inventory.light_on());
     assert!(player.nearby().is_none());
 }

@@ -12,7 +12,7 @@ mod level;
 mod massacre;
 mod render;
 
-use door::{Door, RoomItems, Scene};
+use door::{Door, Interaction, RoomItems, Scene};
 use door_animation::View;
 use kira::AudioManager;
 use level::Player;
@@ -111,6 +111,7 @@ impl Game {
 
     fn capture(&mut self, capture: bool) {
         self.keys.clear();
+        self.player.reset_lean();
         self.captured = capture
             && self
                 .window
@@ -123,15 +124,13 @@ impl Game {
         self.window.set_cursor_visible(!self.captured);
     }
 
-    fn nearby(&self) -> Option<Door> {
-        self.doors
-            .iter()
-            .copied()
-            .find(|door| door.in_reach(&self.player))
+    fn target(&self) -> Option<Interaction> {
+        Interaction::target(&self.player, &self.doors)
     }
 
     fn use_door(&mut self, door: Door) {
         self.keys.clear();
+        self.player.reset_lean();
         self.accumulator = 0.;
         self.transition = Some((door, 0.));
         if let Some(audio) = &mut self.audio {
@@ -173,17 +172,18 @@ impl Game {
             self.gate_sound = None;
         }
         self.accumulator += dt;
-        self.walk();
-        View::Play(self.nearby())
+        self.walk(dt);
+        View::Play(self.target())
     }
 
-    fn walk(&mut self) {
+    fn walk(&mut self, dt: f32) {
         let held = |key| self.keys.contains(&key) as i32;
         let forward = self.player.forward();
         let direction = forward * (held(KeyCode::KeyW) - held(KeyCode::KeyS)) as f32
             + forward.cross(glam::Vec3::Y) * (held(KeyCode::KeyD) - held(KeyCode::KeyA)) as f32;
         let sprint =
             self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+        let lean = (held(KeyCode::KeyE) - held(KeyCode::KeyQ)) as f32;
         const DT: f32 = 1. / 60.;
         if self.hud.is_open() {
             self.accumulator = 0.;
@@ -192,6 +192,7 @@ impl Game {
             self.player.step(direction, sprint, DT);
             self.accumulator -= DT;
         }
+        self.player.update_lean(lean, dt);
     }
 
     fn redraw(&mut self, events: &ActiveEventLoop) {
@@ -301,7 +302,13 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 state: ElementState::Pressed,
                 ..
-            } if !game.hud.is_open() => game.capture(true),
+            } if !game.hud.is_open() && game.transition.is_none() => {
+                if game.captured {
+                    game.hud.use_selected(&mut game.player);
+                } else {
+                    game.capture(true);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(key) = event.physical_key else {
                     return;
@@ -329,28 +336,30 @@ impl ApplicationHandler for App {
                             game.hud.open(game.captured);
                             game.capture(false);
                         }
-                        KeyCode::KeyF => {
+                        KeyCode::ControlLeft if game.captured => game.player.toggle_crouch(),
+                        KeyCode::ShiftLeft | KeyCode::ShiftRight if game.captured => {
+                            game.player.stand_for_sprint();
+                            game.keys.insert(key);
+                        }
+                        KeyCode::KeyT => {
                             if let Some(id) = game.player.inventory.flashlight() {
                                 game.hud.use_item(&mut game.player, id);
                             }
                         }
                         KeyCode::KeyR if game.captured => game.act(Action::Interact),
-                        KeyCode::KeyE if game.captured => {
-                            match (game.player.nearby(), game.nearby()) {
-                                (None, Some(door)) => game.use_door(door),
-                                _ => {
-                                    if let Some(item) = game.hud.collect(&mut game.player) {
-                                        game.act(match item {
-                                            items::Item::EnergyDrink => Action::Drink,
-                                            items::Item::Flashlight { .. } => Action::Lamp,
-                                        });
-                                    }
+                        KeyCode::KeyF if game.captured => match game.target() {
+                            Some(Interaction::Door(door)) => game.use_door(door),
+                            Some(Interaction::Pickup(id)) => {
+                                if let Some(item) = game.hud.collect(&mut game.player, id) {
+                                    game.act(match item {
+                                        items::Item::EnergyDrink => Action::Drink,
+                                        items::Item::Flashlight { .. } => Action::Lamp,
+                                    });
                                 }
                             }
-                        }
-                        KeyCode::KeyQ | KeyCode::KeyG => {
-                            game.hud.quick_action(&mut game.player, key)
-                        }
+                            None => {}
+                        },
+                        KeyCode::KeyG => game.hud.drop_selected(&mut game.player),
                         _ => {
                             if let Some(slot) = hud::slot_key(key) {
                                 game.hud.select_slot(&game.player, slot);

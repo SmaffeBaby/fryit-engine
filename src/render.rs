@@ -534,19 +534,14 @@ impl Renderer {
             }
             if hud.paused() {
                 hud.pause_menu(ctx);
-            } else if let View::Play(door) = door_view {
+            } else if let View::Play(target) = door_view {
                 if hud.is_open() {
                     hud.backpack(ctx, player);
                 } else if !captured {
                     hud.controls(ctx);
                 } else {
                     draw_stamina(ctx, scene, player);
-                    hud.gameplay(
-                        ctx,
-                        scene,
-                        player,
-                        door.map(|d| project.rooms[d.to].name.as_str()),
-                    );
+                    hud.gameplay(ctx, scene, player, target, project);
                     if let Some(node) = project.story.get(stage).filter(|_| area.is_some()) {
                         egui::Area::new("objective".into())
                             .anchor(
@@ -609,14 +604,20 @@ impl Renderer {
         } else {
             (
                 player.eye(),
-                player.forward() * player.pitch.cos() + Vec3::Y * player.pitch.sin(),
+                player.aim(),
                 &self.level.vertices,
                 self.level.count,
             )
         };
         let proj = Mat4::perspective_rh(1.25, WIDTH as f32 / HEIGHT as f32, 0.05, 60.);
         let mut camera = Camera {
-            view_proj: (proj * Mat4::look_to_rh(eye, forward, Vec3::Y)).to_cols_array_2d(),
+            view_proj: (proj
+                * Mat4::look_to_rh(
+                    eye,
+                    forward,
+                    if film { Vec3::Y } else { player.camera_up() },
+                ))
+            .to_cols_array_2d(),
             eye: eye.to_array(),
             fog: settings.fog,
             forward: forward.to_array(),

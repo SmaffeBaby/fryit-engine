@@ -35,6 +35,14 @@ pub struct Pickup {
 }
 
 impl Pickup {
+    pub fn target(self) -> Vec3 {
+        let height = match self.item {
+            Item::Flashlight { .. } => 0.06,
+            Item::EnergyDrink => 0.13,
+        };
+        self.position + Vec3::Y * height
+    }
+
     pub fn drink(position: Vec3) -> Self {
         Self {
             position,

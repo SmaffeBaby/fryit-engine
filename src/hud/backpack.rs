@@ -195,7 +195,7 @@ impl Backpack {
                 154.,
                 14.,
                 PAPER,
-                "Подойди к предмету\nи нажми E в игре.",
+                "Наведи взгляд на предмет\nи нажми F в игре.",
             );
         } else {
             self.draw_details(c, bag, button, mouse);
