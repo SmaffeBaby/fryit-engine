@@ -1,5 +1,6 @@
 use glam::Vec3;
 
+#[cfg_attr(feature = "studio", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item {
     Flashlight { on: bool },

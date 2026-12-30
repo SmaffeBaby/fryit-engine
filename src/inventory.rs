@@ -26,16 +26,21 @@ pub struct Inventory {
 
 impl Default for Inventory {
     fn default() -> Self {
-        let mut bag = Self {
-            entries: Vec::new(),
-            slots: [None; SLOTS],
-        };
-        bag.insert(Item::Flashlight { on: true });
-        bag
+        Self::starting(Some(true))
     }
 }
 
 impl Inventory {
+    pub fn starting(lamp: Option<bool>) -> Self {
+        let mut bag = Self {
+            entries: Vec::new(),
+            slots: [None; SLOTS],
+        };
+        if let Some(on) = lamp {
+            bag.insert(Item::Flashlight { on });
+        }
+        bag
+    }
     pub fn entries(&self) -> impl Iterator<Item = (usize, (Item, Placement))> + '_ {
         self.entries.iter().copied().enumerate()
     }

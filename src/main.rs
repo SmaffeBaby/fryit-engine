@@ -1,3 +1,6 @@
+#[path = "../Engine/mod.rs"]
+mod engine;
+use engine::{Action, Project};
 mod door;
 mod door_animation;
 mod hud;
@@ -29,6 +32,9 @@ use winit::{
 };
 
 struct Game {
+    project: Project,
+    area: Option<usize>,
+    stage: usize,
     window: Arc<Window>,
     renderer: Renderer,
     player: Player,
@@ -48,7 +54,11 @@ struct Game {
 }
 
 impl Game {
-    fn new(events: &ActiveEventLoop, scene: Scene) -> Result<Self, Box<dyn std::error::Error>> {
+    fn new(
+        events: &ActiveEventLoop,
+        scene: Scene,
+        project: Project,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let window = Arc::new(
             events.create_window(
                 Window::default_attributes()
@@ -62,6 +72,9 @@ impl Game {
             eprintln!("Audio unavailable");
         }
         Ok(Self {
+            area: scene.area,
+            stage: project.first,
+            project,
             window,
             renderer,
             player: scene.player,
@@ -79,6 +92,21 @@ impl Game {
             accumulator: 0.,
             audio,
         })
+    }
+
+    fn act(&mut self, action: Action) {
+        if let Some(area) = self.area {
+            self.project.advance(&mut self.stage, area, action);
+        }
+    }
+
+    fn toggle_fullscreen(&self) {
+        let mode = self
+            .window
+            .fullscreen()
+            .is_none()
+            .then_some(winit::window::Fullscreen::Borderless(None));
+        self.window.set_fullscreen(mode);
     }
 
     fn capture(&mut self, capture: bool) {
@@ -119,16 +147,18 @@ impl Game {
             let time = elapsed + dt;
             // Commit the destination only when the camera is fully in the dark.
             if elapsed < door_animation::CROSSING && time >= door_animation::CROSSING {
-                match door.enter(&mut self.player, &mut self.room_items) {
+                match door.enter(&self.project, &mut self.player, &mut self.room_items) {
                     Ok(scene) => {
                         self.renderer.set_scene(&scene);
                         self.player = scene.player;
                         self.doors = scene.doors;
+                        self.area = scene.area;
+                        self.act(Action::Enter);
                     }
                     Err(e) => {
-                        eprintln!("{}: {e}", door.to.name());
+                        eprintln!("{}: {e}", self.project.rooms[door.to].name);
                         self.notice = Some((
-                            format!("Не удалось открыть {}", door.to.name()),
+                            format!("Не удалось открыть {}", self.project.rooms[door.to].name),
                             Instant::now(),
                         ));
                     }
@@ -183,12 +213,16 @@ impl Game {
                 self.notice = None;
             }
         }
+        self.hud.fullscreen = self.window.fullscreen().is_some();
         match self.renderer.draw(
             &self.window,
             &mut self.player,
             &mut self.hud,
             &mut self.settings,
             render::FrameState {
+                project: &self.project,
+                area: self.area,
+                stage: self.stage,
                 time: self.scene_time.as_secs_f32(),
                 captured: self.captured,
                 view,
@@ -202,28 +236,33 @@ impl Game {
             Err(e) => eprintln!("{e}"),
             Ok(()) => {}
         }
-        if self.hud.close_requested() {
-            if self.hud.paused() {
-                if let Some(sound) = &mut self.gate_sound {
-                    sound.resume(Default::default());
+        match self.hud.take_action() {
+            Some(hud::PauseAction::Quit) => events.exit(),
+            Some(hud::PauseAction::ToggleFullscreen) => self.toggle_fullscreen(),
+            Some(hud::PauseAction::Resume) => {
+                if self.hud.paused() {
+                    if let Some(sound) = &mut self.gate_sound {
+                        sound.resume(Default::default());
+                    }
                 }
+                let restore = self.hud.close();
+                self.capture(restore);
             }
-            let restore = self.hud.close();
-            self.capture(restore);
+            None => {}
         }
     }
 }
 
 struct App {
-    scene: Option<Scene>,
+    scene: Option<(Scene, Project)>,
     game: Option<Game>,
     error: Option<Box<dyn std::error::Error>>,
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        if let Some(world) = self.scene.take() {
-            match Game::new(events, world) {
+        if let Some((world, project)) = self.scene.take() {
+            match Game::new(events, world, project) {
                 Ok(game) => self.game = Some(game),
                 Err(error) => {
                     self.error = Some(error);
@@ -246,7 +285,7 @@ impl ApplicationHandler for App {
         let Some(game) = self.game.as_mut() else {
             return;
         };
-        if game.settings.editor || game.hud.is_open() {
+        if game.hud.is_open() {
             let _ = game.renderer.input.on_window_event(&game.window, &event);
         }
         match event {
@@ -262,7 +301,7 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 state: ElementState::Pressed,
                 ..
-            } if !game.settings.editor && !game.hud.is_open() => game.capture(true),
+            } if !game.hud.is_open() => game.capture(true),
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(key) = event.physical_key else {
                     return;
@@ -271,9 +310,9 @@ impl ApplicationHandler for App {
                     game.keys.remove(&key);
                 } else if !event.repeat {
                     match key {
+                        KeyCode::F11 => game.toggle_fullscreen(),
                         _ if game.hud.paused() => {}
                         KeyCode::Escape => {
-                            game.settings.editor = false;
                             game.hud.pause();
                             if let Some(sound) = &mut game.gate_sound {
                                 sound.pause(Default::default());
@@ -286,24 +325,27 @@ impl ApplicationHandler for App {
                             game.capture(restore);
                         }
                         _ if game.hud.is_open() => game.hud.menu_key(key),
-                        KeyCode::KeyI if !game.settings.editor => {
+                        KeyCode::KeyI => {
                             game.hud.open(game.captured);
                             game.capture(false);
                         }
-                        KeyCode::F1 => {
-                            game.settings.editor = !game.settings.editor;
-                            game.capture(!game.settings.editor);
-                        }
-                        _ if game.settings.editor => {}
                         KeyCode::KeyF => {
                             if let Some(id) = game.player.inventory.flashlight() {
                                 game.hud.use_item(&mut game.player, id);
                             }
                         }
+                        KeyCode::KeyR if game.captured => game.act(Action::Interact),
                         KeyCode::KeyE if game.captured => {
                             match (game.player.nearby(), game.nearby()) {
                                 (None, Some(door)) => game.use_door(door),
-                                _ => game.hud.collect(&mut game.player),
+                                _ => {
+                                    if let Some(item) = game.hud.collect(&mut game.player) {
+                                        game.act(match item {
+                                            items::Item::EnergyDrink => Action::Drink,
+                                            items::Item::Flashlight { .. } => Action::Lamp,
+                                        });
+                                    }
+                                }
                             }
                         }
                         KeyCode::KeyQ | KeyCode::KeyG => {
@@ -337,9 +379,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().is_some() {
         return Err("Usage: cargo run -- [name | scene.glb | scene.gltf]".into());
     }
-    let scene = Scene::load(path.as_deref().map(std::path::Path::new))?;
+    #[cfg(feature = "studio")]
+    if path.as_deref() == Some(std::ffi::OsStr::new("--studio"))
+        || (cfg!(target_os = "macos")
+            && std::env::current_exe()?.ends_with("Fryit Studio.app/Contents/MacOS/Fryit Studio"))
+    {
+        return engine::launch();
+    }
+    let project = Project::load()?;
+    let scene = Scene::load(&project, path.as_deref().map(std::path::Path::new))?;
     let mut app = App {
-        scene: Some(scene),
+        scene: Some((scene, project)),
         game: None,
         error: None,
     };

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Fryit Studio · Massacre</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="bg-slate-50 text-slate-900">
+<header class="flex items-center justify-between bg-white border-b px-5">
+  <div class="flex items-center gap-3">
+    <svg width="35" height="38" viewBox="0 0 34 36" aria-hidden="true">
+      <path fill="#7553f5" d="M1 9 17 0l16 9-16 9Z"/>
+      <path fill="#4923c8" d="M1 12l14 8v16L1 28Z"/>
+      <path fill="#936dff" d="M19 20l14-8v7l-14 8Zm0 10 9-5v6l-9 5Z"/>
+    </svg>
+    <strong class="text-xl tracking-tight">Fryit<span class="font-normal"> Studio</span></strong>
+    <span class="divider"></span><span class="project">Massacre</span>
+  </div>
+  <nav class="flex h-full gap-6">
+    <button data-tab="rooms"><i data-lucide="layers"></i>Локации</button>
+    <button data-tab="objects"><i data-lucide="box"></i>Объекты</button>
+    <button data-tab="story"><i data-lucide="git-fork"></i>Сюжет</button>
+  </nav>
+  <div class="flex items-center gap-3">
+    <button id="fullscreen" class="icon" title="На весь экран · F11" aria-label="На весь экран"><i data-lucide="maximize"></i></button>
+    <button class="primary" id="save"><i data-lucide="save"></i>Сохранить</button>
+  </div>
+</header>
+<main id="workspace">
+  <aside id="locations" class="bg-white border-r"></aside>
+  <section id="center">
+    <div id="viewport" class="relative overflow-hidden">
+      <div id="scene"></div>
+      <div id="pins"></div>
+      <div id="tools" class="absolute left-5 top-5 flex items-center gap-1 panel">
+        <button data-tool="select" title="Выбрать" aria-label="Выбрать"><i data-lucide="mouse-pointer-2"></i></button>
+        <button data-tool="move" title="Перемещать предметы" aria-label="Перемещать"><i data-lucide="move"></i></button>
+        <button data-tool="orbit" title="Вращать камеру" aria-label="Вращать"><i data-lucide="rotate-3d"></i></button>
+        <span class="divider"></span>
+        <button data-action="pick" title="Добавить предмет"><i data-lucide="plus"></i>Добавить</button>
+      </div>
+      <div class="absolute right-5 top-5 panel flex gap-1">
+        <button data-action="top" title="Вид сверху"><i data-lucide="scan"></i></button>
+        <button data-action="reset" title="Исходный ракурс"><i data-lucide="box"></i></button>
+      </div>
+      <div class="absolute bottom-5 left-5 flex gap-2 items-center" id="caption"></div>
+      <div class="absolute bottom-5 right-5 panel flex items-center">
+        <button data-action="out" title="Отдалить"><i data-lucide="minus"></i></button>
+        <button id="zoom" data-action="reset" title="Сбросить масштаб">100%</button>
+        <button data-action="in" title="Приблизить"><i data-lucide="plus"></i></button>
+      </div>
+      <div id="picker" hidden class="panel absolute left-5 top-18 z-20"></div>
+    </div>
+    <section id="objects" class="bg-white border-t"></section>
+  </section>
+  <aside id="inspector" class="bg-white border-l"></aside>
+</main>
+<main id="story" hidden></main>
+<div role="status" id="toast" hidden></div>
+<dialog id="close-studio" class="m-auto rounded-xl p-6 shadow-xl">
+  <h2>Сохранить изменения перед выходом?</h2>
+  <div class="mt-5 flex flex-wrap gap-2">
+    <button id="keep-editing">Отмена</button>
+    <button id="discard" class="danger">Закрыть без сохранения</button>
+    <button id="save-close" class="primary">Сохранить и закрыть</button>
+  </div>
+</dialog>
+<script type="module" src="/main.js"></script>
+</body></html>

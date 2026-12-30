@@ -53,7 +53,7 @@ fn draw_stamina(ctx: &egui::Context, scene: egui::Rect, player: &Player) {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Vertex {
+pub(crate) struct Vertex {
     position: [f32; 3],
     color: [f32; 3],
     normal: [f32; 3],
@@ -99,7 +99,7 @@ fn gate(vertices: &mut Vec<Vertex>, door: Door, shot: Option<door_animation::Sho
     });
 }
 
-fn mesh(world: &hecs::World, doors: &[Door]) -> Vec<Vertex> {
+pub(crate) fn mesh(world: &hecs::World, doors: &[Door]) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     for (_, block) in world.query::<&Block>().iter() {
         box_vertices(&mut vertices, block, Quat::IDENTITY);
@@ -126,7 +126,7 @@ fn mesh(world: &hecs::World, doors: &[Door]) -> Vec<Vertex> {
     vertices
 }
 
-fn pickup_mesh(pickups: &[Pickup]) -> Vec<Vertex> {
+pub(crate) fn pickup_mesh(pickups: &[Pickup]) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     for pickup in pickups {
         let mut part = |offset, half, color| {
@@ -211,7 +211,6 @@ struct Tape {
 }
 
 pub struct Settings {
-    pub editor: bool,
     fog: f32,
     snap: f32,
     vhs: f32,
@@ -221,7 +220,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            editor: false,
             fog: 0.04,
             snap: 0.,
             vhs: 0.68,
@@ -266,7 +264,10 @@ impl Level {
     }
 }
 
-pub struct FrameState {
+pub struct FrameState<'a> {
+    pub project: &'a crate::engine::Project,
+    pub area: Option<usize>,
+    pub stage: usize,
     pub time: f32,
     pub captured: bool,
     pub view: View,
@@ -502,6 +503,9 @@ impl Renderer {
         state: FrameState,
     ) -> Result<(), SurfaceError> {
         let FrameState {
+            project,
+            area,
+            stage,
             time,
             captured,
             view: door_view,
@@ -531,36 +535,38 @@ impl Renderer {
             if hud.paused() {
                 hud.pause_menu(ctx);
             } else if let View::Play(door) = door_view {
-                if settings.editor {
-                    egui::Window::new("Fryit / Scene")
-                        .resizable(false)
-                        .show(ctx, |ui| {
-                            ui.label(format!("Camera  {:.2?}", player.eye().to_array()));
-                            if let Some(id) = player.inventory.flashlight() {
-                                let mut on = player.inventory.light_on();
-                                if ui.checkbox(&mut on, "Flashlight").changed() {
-                                    let _ = player.use_item(id);
-                                }
-                            }
-                            ui.add(egui::Slider::new(&mut settings.fog, 0.0..=0.3).text("Fog"));
-                            ui.add(
-                                egui::Slider::new(&mut settings.snap, 0.0..=1.0)
-                                    .text("Vertex snap"),
-                            );
-                            ui.add(egui::Slider::new(&mut settings.vhs, 0.0..=1.0).text("VHS"));
-                            ui.add(
-                                egui::Slider::new(&mut settings.grain, 0.0..=1.0)
-                                    .text("Film grain"),
-                            );
-                            ui.label("F1   Return to game");
-                        });
-                } else if hud.is_open() {
+                if hud.is_open() {
                     hud.backpack(ctx, player);
                 } else if !captured {
                     hud.controls(ctx);
                 } else {
                     draw_stamina(ctx, scene, player);
-                    hud.gameplay(ctx, scene, player, door);
+                    hud.gameplay(
+                        ctx,
+                        scene,
+                        player,
+                        door.map(|d| project.rooms[d.to].name.as_str()),
+                    );
+                    if let Some(node) = project.story.get(stage).filter(|_| area.is_some()) {
+                        egui::Area::new("objective".into())
+                            .anchor(
+                                egui::Align2::LEFT_TOP,
+                                scene.left_top().to_vec2() + egui::vec2(12., 12.),
+                            )
+                            .show(ctx, |ui| {
+                                ui.set_max_width(scene.width() * 0.55);
+                                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                    ui.strong(&node.text);
+                                    for b in &node.branches {
+                                        ui.label(format!(
+                                            "{} · {}",
+                                            project.rooms[b.room].name,
+                                            b.action.label()
+                                        ));
+                                    }
+                                });
+                            });
+                    }
                 }
             }
         });

@@ -2,3 +2,9 @@
 .idea/
 .DS_Store
 *.blend[0-9]*
+/.postgres/
+
+/Engine/frontend/node_modules/
+/Engine/frontend/dist/
+
+/Fryit Studio.app/

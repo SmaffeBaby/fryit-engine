@@ -1,5 +1,5 @@
 //! A self-contained, first-person shot of the same gate used by the level.
-use crate::door::{Area, Door};
+use crate::door::Door;
 use glam::{Quat, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -70,7 +70,7 @@ pub fn model(door: Door, shot: Option<Shot>, mut emit: impl FnMut(Vec3, Vec3, Qu
             0.,
         ),
     };
-    let paint = if [door.from, door.to].contains(&Area::Basement) {
+    let paint = if door.basement {
         [0.16, 0.34, 0.32]
     } else {
         [0.48, 0.22, 0.105]
@@ -236,7 +236,13 @@ mod tests {
     use super::*;
     #[test]
     fn camera_crosses_only_after_the_leaves_clear_the_opening() {
-        let door = Area::Basement.doors()[1];
+        let door = Door {
+            from: 1,
+            to: 2,
+            feet: Vec3::ZERO,
+            inward: Vec3::Z,
+            basement: true,
+        };
         let mut crossed = false;
         for i in 15..219 {
             let View::Film(shot, _) = view(door, i as f32 / 60.) else {

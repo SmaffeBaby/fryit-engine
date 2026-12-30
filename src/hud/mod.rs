@@ -1,6 +1,7 @@
 mod backpack;
 mod icons;
 mod pause;
+pub use pause::PauseAction;
 
 use crate::{inventory::SLOTS, items::Item, level::Player};
 use backpack::{Action, Backpack};
@@ -25,7 +26,8 @@ pub fn slot_key(key: KeyCode) -> Option<usize> {
 pub struct Hud {
     menu: Option<Backpack>,
     paused: bool,
-    resume_requested: bool,
+    pause_action: Option<PauseAction>,
+    pub fullscreen: bool,
     selected_slot: Option<usize>,
     notice: Option<(String, Instant)>,
 }
@@ -46,11 +48,14 @@ impl Hud {
     }
 
     pub fn pause_menu(&mut self, ctx: &Context) {
-        self.resume_requested |= pause::draw(ctx);
+        self.pause_action = pause::draw(ctx, self.fullscreen).or(self.pause_action);
     }
 
-    pub fn close_requested(&self) -> bool {
-        self.resume_requested || self.menu.as_ref().is_some_and(|m| m.close_requested)
+    pub fn take_action(&mut self) -> Option<PauseAction> {
+        if self.menu.as_ref().is_some_and(|m| m.close_requested) {
+            return Some(PauseAction::Resume);
+        }
+        self.pause_action.take()
     }
 
     pub fn open(&mut self, captured: bool) {
@@ -61,7 +66,7 @@ impl Hud {
     pub fn close(&mut self) -> bool {
         if self.paused {
             self.paused = false;
-            self.resume_requested = false;
+            self.pause_action = None;
             return true;
         }
         self.menu.take().is_some_and(|menu| menu.captured)
@@ -77,10 +82,16 @@ impl Hud {
         self.notice = Some((text.into(), Instant::now() + Duration::from_millis(1500)));
     }
 
-    pub fn collect(&mut self, player: &mut Player) {
+    pub fn collect(&mut self, player: &mut Player) -> Option<Item> {
         match player.collect() {
-            Ok(item) => self.notify(format!("В рюкзаке  +  {}", item.name())),
-            Err(message) => self.notify(message),
+            Ok(item) => {
+                self.notify(format!("В рюкзаке  +  {}", item.name()));
+                Some(item)
+            }
+            Err(message) => {
+                self.notify(message);
+                None
+            }
         }
     }
 
@@ -141,7 +152,7 @@ impl Hud {
         banner(
             &painter,
             center - vec2(0., 58.),
-            "ЛКМ  Осмотр    WASD  Ходьба    Shift  Бег    I  Рюкзак    Esc  Пауза",
+            "ЛКМ  Осмотр    WASD  Ходьба    Shift  Бег    I  Рюкзак    Esc  Пауза    F11  Полный экран",
         );
         banner(
             &painter,
@@ -174,13 +185,7 @@ impl Hud {
         }
     }
 
-    pub fn gameplay(
-        &self,
-        ctx: &Context,
-        scene: Rect,
-        player: &Player,
-        door: Option<crate::door::Door>,
-    ) {
+    pub fn gameplay(&self, ctx: &Context, scene: Rect, player: &Player, door: Option<&str>) {
         let hud = ctx.layer_painter(LayerId::background());
         let size = (scene.width() / 20.).clamp(24., 44.);
         let center = scene.center_bottom() - vec2(0., size * 0.9);
@@ -250,7 +255,7 @@ impl Hud {
             banner(
                 &hud,
                 scene.center() + vec2(0., 47.),
-                &format!("[E]  Открыть  ·  {}", door.to.name()),
+                &format!("[E]  Открыть  ·  {}", door),
             );
         }
     }
@@ -280,14 +285,18 @@ fn selected_slot_drops_only_its_item_and_does_not_consume_it() {
 }
 
 #[test]
-fn only_continue_can_resume_from_pause() {
+fn pause_buttons_fire_once_on_release() {
     use egui::{pos2, Event, Modifiers, PointerButton, RawInput};
     let ctx = Context::default();
     let mut hud = Hud::default();
     hud.open(true);
     hud.pause();
-    // Click each inactive row first, then the active row at 1:1 scale.
-    for (y, resume) in [(204., false), (264., false), (324., false), (144., true)] {
+    for (y, action) in [
+        (204., Some(PauseAction::ToggleFullscreen)),
+        (264., None),
+        (324., Some(PauseAction::Quit)),
+        (144., Some(PauseAction::Resume)),
+    ] {
         let pos = pos2(213., y);
         for pressed in [true, false] {
             let input = RawInput {
@@ -305,7 +314,8 @@ fn only_continue_can_resume_from_pause() {
             };
             let _ = ctx.run(input, |ctx| hud.pause_menu(ctx));
             assert!(hud.paused());
-            assert_eq!(hud.close_requested(), resume && !pressed);
+            assert_eq!(hud.take_action(), if pressed { None } else { action });
+            assert_eq!(hud.take_action(), None);
         }
     }
     assert!(hud.close());
@@ -341,7 +351,7 @@ fn drop_last_item_close_empty_backpack_and_collect_again() {
     assert_eq!(player.inventory.entries().count(), 0);
     assert!(!player.inventory.light_on());
     click(pos2(720., 54.), &mut player);
-    assert!(hud.close_requested());
+    assert_eq!(hud.take_action(), Some(PauseAction::Resume));
     assert!(hud.close());
     hud.collect(&mut player);
     assert!(player.inventory.light_on());
