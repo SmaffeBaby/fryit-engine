@@ -1,5 +1,5 @@
 //! A self-contained, first-person shot of the same gate used by the level.
-use crate::door::{Area, Door};
+use crate::door::{Area, Door, Interaction};
 use glam::{Quat, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -22,7 +22,7 @@ pub struct Shot {
 
 #[derive(Clone, Copy)]
 pub enum View {
-    Play(Option<Door>),
+    Play(Option<Interaction>),
     Fade(f32),
     Film(Shot, f32),
 }
